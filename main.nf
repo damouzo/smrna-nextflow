@@ -14,6 +14,7 @@ include { VALIDATE_INPUTS; BUILD_COUNTS } from './modules/inputs.nf'
 include { QC_COMPOSITION } from './modules/analysis.nf'
 include { DESEQ2_GROUP } from './modules/analysis.nf'
 include { SUMMARIZE_DE } from './modules/analysis.nf'
+include { CONTRAST_COMPARISON } from './modules/analysis.nf'
 include { REPORT } from './modules/extras.nf'
 include { ISOMIR_PROFILE } from './modules/extras.nf'
 include { BIOTYPE_FULL } from './modules/reads.nf'
@@ -54,7 +55,7 @@ workflow {
                     'isomir_max_shift_3p', 'isomir_min_len', 'qc_min_mirna_frac',
                     'qc_max_trna_frac', 'qc_max_rrna_frac', 'qc_min_mirna_reads',
                     'sensitivity_exclude_flags', 'min_cpm', 'min_total_count', 'alpha',
-                    'lfc_flag', 'shrink_type', 'n_top_var', 'isomir_min_reads',
+                    'lfc_flag', 'venn_max', 'shrink_type', 'n_top_var', 'isomir_min_reads',
                     'min_sig_mirnas', 'seed', 'trim3p', 'bowtie_mismatches',
                     'bowtie_max_hits', 'min_overlap_frac', 'probe_mismatches',
                     'probe_min_len', 'probe_top_unknown_n', 'probe_top_hits_n']
@@ -150,6 +151,16 @@ workflow {
         params.alpha
     )
 
+    // ---- Cross-contrast comparison (bin/contrast_comparison.R) ------------
+    CONTRAST_COMPARISON(
+        file("${projectDir}/bin/contrast_comparison.R"),
+        DESEQ2_GROUP.out.done.collect(),
+        params.outdir,
+        params.venn_max,
+        params.alpha,
+        params.lfc_flag
+    )
+
     // ---- Full biotype composition (phase 2, bin/biotype_full.R) -----------
     if (params.run_biotype) {
         BIOTYPE_FULL(
@@ -215,20 +226,19 @@ workflow {
         )
     }
 
-    // ---- Report (bin/report.Rmd) — runs last ------------------------------
+    // ---- Reports (bin/report.Rmd via bin/render_reports.R) — run last -----
     // Gated by phase 1 and, when enabled, by phase 2/3 and the probes module.
     ch_report_gate = Channel.empty()
     ch_report_gate = ch_report_gate.mix(SUMMARIZE_DE.out.de_summary.collect())
+    ch_report_gate = ch_report_gate.mix(CONTRAST_COMPARISON.out.comparison.collect())
     if (params.run_biotype) ch_report_gate = ch_report_gate.mix(BIOTYPE_FULL.out.deliverables.collect())
     if (params.run_isomir)  ch_report_gate = ch_report_gate.mix(ISOMIR_PROFILE.out.deliverables.collect())
     if (params.probe_file || params.probe_top_unknown_n > 0) ch_report_gate = ch_report_gate.mix(READ_PROBES.out.deliverables.collect())
     REPORT(
         file("${projectDir}/bin/report.Rmd"),
+        file("${projectDir}/bin/render_reports.R"),
         ch_report_gate.collect(),
-        params.outdir,
-        params.run_biotype,
-        params.run_isomir,
-        params.run_functional
+        params.outdir
     )
 
 }

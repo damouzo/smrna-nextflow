@@ -159,9 +159,11 @@ de_table <- function(dds, contrast_id, reference, treatment) {
 
 write_de <- function(dt, dir) {
   dir.create(dir, recursive = TRUE, showWarnings = FALSE)
-  fwrite(dt, file.path(dir, "de_full.tsv"), sep = "\t", quote = FALSE, na = "")
+  fwrite(dt, file.path(dir, "de_master.tsv"), sep = "\t", quote = FALSE, na = "")
   fwrite(dt[!is.na(padj) & padj < opt$alpha], file.path(dir, "de_significant.tsv"),
          sep = "\t", quote = FALSE, na = "")
+  fwrite(dt[!is.na(padj) & padj < opt$alpha & abs(log2FC_shrunk) >= opt$lfc_flag],
+         file.path(dir, "de_significant_lfc1.tsv"), sep = "\t", quote = FALSE, na = "")
 }
 
 # ------------------------------------------------------------------------
@@ -211,6 +213,38 @@ explore <- function(dds, out_dir) {
 }
 
 # ------------------------------------------------------------------------
+# Contrast PCA (main only): VST/PCA restricted to the contrast's own samples
+# (reference + treatment), so the plot shows only that comparison.
+# ------------------------------------------------------------------------
+contrast_pca <- function(dds, ref, trt, out_dir) {
+  sel <- colnames(dds)[colData(dds)$condition %in% c(ref, trt)]
+  if (length(sel) < 3) return(invisible(NULL))
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  sub <- dds[, sel]
+  vsd <- if (nrow(sub) < 1000) varianceStabilizingTransformation(sub, blind = TRUE) else vst(sub, blind = TRUE)
+  v <- assay(vsd)
+  ntop <- min(opt$n_top_var, nrow(v))
+  v <- v[order(apply(v, 1, stats::var), decreasing = TRUE)[seq_len(ntop)], , drop = FALSE]
+  pca <- prcomp(t(v))
+
+  coords <- data.table(sample_id = rownames(pca$x),
+                       PC1 = pca$x[, 1], PC2 = pca$x[, 2],
+                       condition = colData(sub)$condition)
+  coords[, flagged := sample_id %in% flagged]
+  fwrite(coords, file.path(out_dir, "pca_coords.tsv"), sep = "\t", quote = FALSE, na = "")
+
+  pca_plot <- ggplot(coords, aes(PC1, PC2, color = condition)) +
+    geom_point(size = 3, stroke = 0.5) +
+    geom_point(data = coords[flagged == TRUE], color = "red", size = 3, shape = 1) +
+    ggrepel::geom_text_repel(aes(label = sample_id), size = 2.5, show.legend = FALSE) +
+    labs(color = "condition") +
+    theme_bw()
+  ggsave(file.path(out_dir, "pca.pdf"), pca_plot, width = 6, height = 5, device = "pdf")
+  ggsave(file.path(out_dir, "pca.png"), pca_plot, width = 6, height = 5, dpi = 150)
+  invisible(NULL)
+}
+
+# ------------------------------------------------------------------------
 # Runs
 # ------------------------------------------------------------------------
 runs <- list(main = list(counts = main_counts, samples = grp_samples, design = main_design))
@@ -243,7 +277,7 @@ for (run_name in names(runs)) {
   if (identical(group, "all")) {
     if (identical(run_name, "main")) {
       dds <- fit_dds(dds)
-      explore(dds, file.path("deliverables/explore", group))
+      explore(dds, file.path("deliverables/qc", group))
       saveRDS(dds, file.path("raw/deseq2", group, "dds.rds"))
     }
     next
@@ -252,7 +286,7 @@ for (run_name in names(runs)) {
   dds <- fit_dds(dds)
   if (identical(run_name, "main")) {
     saveRDS(dds, file.path("raw/deseq2", group, "dds.rds"))
-    explore(dds, file.path("deliverables/explore", group))
+    explore(dds, file.path("deliverables/qc", group))
   }
 
   for (i in seq_len(nrow(grp_con))) {
@@ -276,6 +310,7 @@ for (run_name in names(runs)) {
         theme_bw()
       ggsave(file.path("deliverables/de", cid, "plots", "volcano.pdf"), volcano, width = 7, height = 6, device = "pdf")
       ggsave(file.path("deliverables/de", cid, "plots", "volcano.png"), volcano, width = 7, height = 6, dpi = 150)
+      contrast_pca(dds, ref, trt, file.path("deliverables/de", cid, "plots"))
     } else {
       write_de(dt, file.path("raw/deseq2", run_name, cid))
     }

@@ -3,8 +3,9 @@
  */
 
 /*
- * HTML report (report.Rmd).
- * Reads only the published outdir; fails if a phase-1 file is missing.
+ * HTML reports (report.Rmd via render_reports.R).
+ * Renders one run report and one report per contrast; reads only the published
+ * outdir and fails if a phase-1 file is missing.
  */
 
 process REPORT {
@@ -12,26 +13,22 @@ process REPORT {
     tag "report"
     label 'process_single'
 
-    publishDir "${params.outdir}", mode: 'copy', pattern: 'deliverables/report/**'
+    publishDir "${params.outdir}", mode: 'copy', pattern: 'deliverables/reports/**'
 
     input:
-    path report_script
+    path report_template
+    path render_script
     val done
     val outdir
-    val run_biotype
-    val run_isomir
-    val run_functional
 
     output:
-    path 'deliverables/report/smrna_report.html', emit: report
+    path 'deliverables/reports/*.html', emit: reports, arity: '1..*'
 
     script:
-    def rb = run_biotype ? 'TRUE' : 'FALSE'
-    def ri = run_isomir ? 'TRUE' : 'FALSE'
-    def rf = run_functional ? 'TRUE' : 'FALSE'
     """
-    mkdir -p deliverables/report
-    Rscript -e "rmarkdown::render('${report_script}', output_file='smrna_report.html', output_dir=file.path(getwd(),'deliverables/report'), intermediates_dir=tempdir(), params=list(outdir='${outdir}', run_biotype=${rb}, run_isomir=${ri}, run_functional=${rf}))"
+    Rscript ${render_script} \\
+        --template ${report_template} \\
+        --outdir ${outdir}
     """
 }
 

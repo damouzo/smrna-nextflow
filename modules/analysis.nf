@@ -138,3 +138,37 @@ process SUMMARIZE_DE {
         --alpha ${alpha}
     """
 }
+
+/*
+ * Cross-contrast comparison (contrast_comparison.R).
+ * Reads the published per-contrast DE tables and writes Venn/UpSet plots and
+ * membership tables under deliverables/de/contrast_comparison/.
+ */
+
+process CONTRAST_COMPARISON {
+
+    tag "contrast comparison"
+    label 'process_medium'
+
+    publishDir "${params.outdir}", mode: 'copy', pattern: 'deliverables/de/contrast_comparison/**'
+
+    input:
+    path cc_script
+    val done
+    val outdir
+    val venn_max
+    val alpha
+    val lfc_flag
+
+    output:
+    path 'deliverables/de/contrast_comparison/**', emit: comparison, arity: '0..*'
+
+    script:
+    """
+    Rscript ${cc_script} \\
+        --outdir ${outdir} \\
+        --venn_max ${venn_max} \\
+        --alpha ${alpha} \\
+        --lfc_flag ${lfc_flag}
+    """
+}

@@ -30,6 +30,8 @@ process VALIDATE_INPUTS {
     path 'audit.md',                 emit: audit
     path 'samplesheet_validated.csv', emit: samplesheet
     path 'contrasts_validated.csv',  emit: contrasts
+    path 'samplesheet.csv',          emit: samplesheet_original
+    path 'contrasts.csv',            emit: contrasts_original
     path 'sample_index.tsv',         emit: sample_index
     path 'design_check/*.tsv',       emit: design_check
     path 'software_versions.tsv',    emit: software_versions

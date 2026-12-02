@@ -24,13 +24,13 @@ main_root <- file.path(opt$outdir, "deliverables/de")
 sens_root <- file.path(opt$outdir, "raw/deseq2")
 
 de_path <- function(run, cid) {
-  if (identical(run, "main")) file.path(main_root, cid, "de_full.tsv")
-  else file.path(sens_root, run, cid, "de_full.tsv")
+  if (identical(run, "main")) file.path(main_root, cid, "de_master.tsv")
+  else file.path(sens_root, run, cid, "de_master.tsv")
 }
 contrast_ids <- function(dir) {
   if (!dir.exists(dir)) return(character(0))
   sub <- list.dirs(dir, recursive = FALSE)
-  sub[file.exists(file.path(sub, "de_full.tsv"))]
+  sub[file.exists(file.path(sub, "de_master.tsv"))]
 }
 
 # main contrasts + sensitivity runs

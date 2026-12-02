@@ -296,7 +296,7 @@ run_de_class <- function(cl) {
     dt[, direction := fifelse(!is.na(padj) & padj < opt$alpha, fifelse(log2FC_shrunk > 0, "up", "down"), "ns")]
     dt[, sig_lfc1 := !is.na(padj) & padj < opt$alpha & abs(log2FC_shrunk) >= opt$lfc_flag]
     dir.create(file.path("deliverables/biotype/de", cl, cid), recursive = TRUE, showWarnings = FALSE)
-    fwrite(dt, file.path("deliverables/biotype/de", cl, cid, "de_full.tsv"),
+    fwrite(dt, file.path("deliverables/biotype/de", cl, cid, "de_master.tsv"),
            sep = "\t", quote = FALSE, na = "")
     fwrite(dt[!is.na(padj) & padj < opt$alpha],
            file.path("deliverables/biotype/de", cl, cid, "de_significant.tsv"),

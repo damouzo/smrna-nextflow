@@ -22,10 +22,13 @@ RUN R -e " \
     ), ask=FALSE, update=FALSE) \
 "
 
+# CRAN stack. DT renders interactive tables; ComplexUpset + ggVennDiagram draw
+# the cross-contrast UpSet/Venn plots (patchwork is a ComplexUpset dependency).
 RUN R -e " \
     install.packages(c( \
         'ggplot2', 'ggrepel', 'pheatmap', 'data.table', \
-        'optparse', 'jsonlite', 'yaml', 'rmarkdown' \
+        'optparse', 'jsonlite', 'yaml', 'rmarkdown', \
+        'DT', 'ComplexUpset', 'ggVennDiagram', 'patchwork' \
     ), repos='https://cloud.r-project.org', Ncpus=4) \
 "
 
@@ -34,6 +37,7 @@ RUN R -e " \
     library(DESeq2); library(ashr); library(clusterProfiler); \
     library(ggplot2); library(data.table); library(optparse); \
     library(jsonlite); library(yaml); library(rmarkdown); \
+    library(DT); library(ComplexUpset); library(ggVennDiagram); \
     sessionInfo() \
 " && bowtie --version | head -1 && bedtools --version
 

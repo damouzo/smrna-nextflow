@@ -149,7 +149,7 @@ for (i in seq_len(nrow(con))) {
   d[, sig_lfc1 := !is.na(padj) & padj < opt$alpha & abs(log2FC_shrunk) >= opt$lfc_flag]
   od <- file.path("deliverables/isomir/de_isomir", as.character(r$contrast_id))
   dir.create(od, recursive = TRUE, showWarnings = FALSE)
-  fwrite(d, file.path(od, "de_full.tsv"), sep = "\t", quote = FALSE, na = "")
+  fwrite(d, file.path(od, "de_master.tsv"), sep = "\t", quote = FALSE, na = "")
   fwrite(d[!is.na(padj) & padj < opt$alpha], file.path(od, "de_significant.tsv"),
          sep = "\t", quote = FALSE, na = "")
   sig <- d[!is.na(padj) & padj < opt$alpha & abs(log2FC_shrunk) >= opt$lfc_flag]

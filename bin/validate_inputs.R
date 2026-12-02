@@ -187,8 +187,10 @@ if (length(missing_in_counts) > 0) {
              "\n  in samplesheet but not in counts: ", paste(missing_in_counts, collapse = ", "),
              "\nFix samplesheet.csv so sample_id matches the nf-core sample names exactly."))
 }
-# nf-core samples absent from samplesheet.csv are simply not analysed: the
-# samplesheet selects the subset of interest, so this is not reported.
+# nf-core samples absent from samplesheet.csv are not analysed. The pipeline
+# records them in the audit (not as a warning): the samplesheet selects the
+# subset of interest, so a subset run is expected.
+not_analysed <- setdiff(sample_cols, meta$sample_id)
 
 missing_evidence <- character(0)
 for (s in meta$sample_id) {
@@ -323,7 +325,11 @@ audit <- c(
   sprintf("- mirna_gtf: %s", as_str(mir_paths[["mirna_gtf"]])),
   "",
   "## Samples",
-  sprintf("- total: %d", nrow(meta)),
+  sprintf("- upstream (nf-core): %d", length(sample_cols)),
+  sprintf("- analysed (samplesheet.csv): %d", nrow(meta)),
+  if (length(not_analysed) == 0) "- not analysed: none"
+  else paste0("- not analysed: ", length(not_analysed), " (excluded by decision): ",
+              paste(sort(not_analysed), collapse = ", ")),
   "- by condition:",
   count_lines(meta$condition),
   "- by norm_group:",
@@ -341,6 +347,10 @@ writeLines(audit, "audit.md")
 
 write.csv(meta, "samplesheet_validated.csv", row.names = FALSE, quote = FALSE, na = "")
 write.csv(con,  "contrasts_validated.csv", row.names = FALSE, quote = FALSE, na = "")
+
+# Originals kept verbatim alongside the validated copies, for the record.
+file.copy(opt$samplesheet, "samplesheet.csv", overwrite = TRUE)
+file.copy(opt$contrasts,  "contrasts.csv",  overwrite = TRUE)
 
 # ------------------------------------------------------------------------
 # run_info extras
@@ -391,7 +401,8 @@ for (g in unique(meta$norm_group)) {
 
 # software_versions.tsv: R and key packages + the nf-core/Nextflow/container.
 pkgs <- c("DESeq2", "data.table", "ggplot2", "ggrepel", "pheatmap", "optparse",
-          "jsonlite", "yaml", "rmarkdown", "knitr", "clusterProfiler")
+          "jsonlite", "yaml", "rmarkdown", "knitr", "DT", "ComplexUpset",
+          "ggVennDiagram", "clusterProfiler")
 pkg_ver <- vapply(pkgs, function(p)
   tryCatch(as.character(utils::packageVersion(p)), error = function(e) NA_character_),
   character(1))

@@ -90,14 +90,15 @@ results/
 ├── deliverables/
 │   ├── README.md      what to open and the column dictionary
 │   ├── counts/        miRNA count matrices
-│   ├── qc/            QC table, flags, composition (+ plots/)
-│   ├── explore/       PCA and sample distances (per norm_group)
-│   ├── de/            DESeq2 per contrast: de_full.tsv, de_significant.tsv (+ plots/)
+│   ├── qc/            QC table, flags, composition (+ plots/), per-group PCA
+│   ├── de/            DESeq2 per contrast: de_master.tsv, de_significant.tsv,
+│   │                  de_significant_lfc1.tsv (+ plots/), and
+│   │                  contrast_comparison/ (Venn/UpSet + membership tables)
 │   ├── probes/        optional (M9): probe_summary.tsv, probe_hits.tsv, top_unknown_by_sample.tsv
 │   ├── biotype/       optional (phase 2)
 │   ├── isomir/        optional (phase 3)
 │   ├── functional/    optional (phase 3)
-│   └── report/        smrna_report.html
+│   └── reports/       smrna_report.html, one <contrast_id>.html per contrast
 ├── raw/               native dumps for internal audit
 │   ├── counts/        counts_mature.tsv, isomir_filtered.tsv.gz
 │   ├── deseq2/        dds.rds, size_factors, filtered_counts, sensitivity runs
@@ -107,4 +108,4 @@ results/
     └── pipeline_info/ params.json, execution_report.html, execution_trace.txt
 ```
 
-Each contrast ships `de_full.tsv` (everything tested) and `de_significant.tsv` (`padj < alpha`). Sensitivity runs (`sens_condition`, `sens_mature`, `sens_no_flagged`) and intermediate objects stay in `raw/`.
+Each contrast ships `de_master.tsv` (everything tested), `de_significant.tsv` (`padj < alpha`) and `de_significant_lfc1.tsv` (`padj < alpha` and `|log2FC_shrunk| > lfc_flag`). Sensitivity runs (`sens_condition`, `sens_mature`, `sens_no_flagged`) and intermediate objects stay in `raw/`.

@@ -5,8 +5,9 @@ the run; nothing here is an analysis result.
 
 | file | contents |
 | --- | --- |
-| `audit.md` | audit report: nf-core version, adapter check, 3' leftover check, miRBase references, sample/group counts, design, warnings |
+| `audit.md` | audit report: nf-core version, adapter check, 3' leftover check, miRBase references, sample/group counts (including nf-core samples not analysed), design, warnings |
 | `samplesheet_validated.csv`, `contrasts_validated.csv` | the inputs after validation |
+| `samplesheet.csv`, `contrasts.csv` | the original inputs, copied verbatim |
 | `sample_index.tsv` | sample order as used (guards against silent column swaps) + samplesheet |
 | `design_check/<norm_group>.tsv` | levels of the contrast variable and the batch column, plus the design chosen per group (`main_design`) |
 | `params_used.tsv` | every parameter with its effective value |

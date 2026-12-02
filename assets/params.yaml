@@ -16,6 +16,14 @@ outdir: results
 # Leave the column empty for the groups without a batch (e.g. donors).
 batch_col: batch
 
+# DE thresholds (overridable per run).
+alpha:    0.05   # padj threshold for de_significant and the significant tables
+lfc_flag: 1      # |log2FC_shrunk| threshold for de_significant_lfc1 and sig_lfc1
+
+# Cross-contrast Venn is drawn only when there are at most this many contrasts;
+# above it, a short placeholder leaves the UpSet as the view.
+venn_max: 4
+
 # Optional phases.
 run_biotype:    false   # phase 2: full biotype composition
 run_isomir:     false   # phase 3: isomiR profile

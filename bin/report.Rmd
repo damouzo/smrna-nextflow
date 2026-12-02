@@ -1,209 +1,299 @@
 ---
-title: "smrna-nextflow report"
-date: "`r Sys.Date()`"
-output:
-  html_document:
-    toc: true
-    toc_float: true
-    theme: flatly
+title: "smRNA-seq report"
 params:
   outdir: "results"
-  run_biotype: false
-  run_isomir: false
-  run_functional: false
+  scope: "run"
+  contrast_id: ""
+output:
+  html_document:
+    self_contained: true
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: false
+    theme: flatly
+    df_print: paged
 ---
 
 ```{r setup, include=FALSE}
-knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, fig.align = "center")
+
 suppressPackageStartupMessages({
   library(data.table)
-  library(knitr)
+  library(DT)
 })
 
-d  <- file.path(params$outdir, "deliverables")
-ri <- file.path(params$outdir, "run_info")
+outdir <- params$outdir
+scope  <- params$scope
+cid    <- params$contrast_id
 
-check <- function(...) {
-  for (p in c(...)) {
-    if (!file.exists(p)) stop(sprintf("Report input missing: %s\nPhase 1 is incomplete for this outdir.", p))
-  }
-}
+ddir <- function(...) file.path(outdir, "deliverables", ...)
+rdir <- function(...) file.path(outdir, "run_info", ...)
 
-figure <- function(p, width = 7) {
-  if (file.exists(p)) knitr::include_graphics(p)
-  else cat(sprintf("_missing: %s_\n", p))
-}
-```
+read_tsv <- function(p) if (file.exists(p)) fread(p) else NULL
 
-# Summary
-
-```{r, results='asis'}
-check(file.path(d, "qc", "qc_table.tsv"),
-      file.path(d, "qc", "qc_flags.tsv"),
-      file.path(d, "qc", "composition_by_sample.tsv"),
-      file.path(d, "de", "de_summary.tsv"),
-      file.path(d, "de", "concordance.tsv"))
-
-qc        <- fread(file.path(d, "qc", "qc_table.tsv"))
-flags     <- fread(file.path(d, "qc", "qc_flags.tsv"))
-de_summary <- fread(file.path(d, "de", "de_summary.tsv"))
-main_sum  <- de_summary[run == "main"]
-
-cat(sprintf("- Samples: **%d** across %d norm_group(s).\n",
-            nrow(qc), uniqueN(qc$norm_group)))
-cat(sprintf("- Contrasts tested (main): **%d**.\n", nrow(main_sum)))
-cat(sprintf("- Significant miRNAs in main: **%d** up / **%d** down; **%d** with |log2FC| >= lfc_flag.\n",
-            sum(main_sum$n_up), sum(main_sum$n_down), sum(main_sum$n_sig_lfc1)))
-cat(sprintf("- Flagged samples (not excluded): **%d**.\n",
-            if (nrow(flags) > 0) uniqueN(flags$sample_id) else 0))
-```
-
-# Audit
-
-```{r, results='asis'}
-audit <- file.path(ri, "audit.md")
-if (file.exists(audit)) {
-  knitr::asis_output(paste(readLines(audit, warn = FALSE), collapse = "\n"))
-} else {
-  cat("_audit.md not found._\n")
-}
-```
-
-# QC and flags
-
-```{r}
-kable(head(qc[, .(sample_id, condition, norm_group, reads_raw, reads_passed_fastp,
-                  pct_passed, mirtrace_pct_miRNA, mirtrace_pct_tRNA, mirtrace_pct_rRNA,
-                  mirna_reads_mirtop, genome_mapped_pct)], 20), digits = 2)
-```
-
-```{r}
-if (nrow(flags) > 0) kable(flags, digits = 3) else cat("_No samples flagged._\n")
-```
-
-```{r, fig.width=8, fig.height=9}
-figure(file.path(d, "qc", "plots", "qc_overview.png"), width = 8)
-```
-
-# Composition
-
-```{r}
-kable(fread(file.path(d, "qc", "composition_by_sample.tsv")), digits = 2)
-```
-
-```{r}
-delta <- file.path(d, "qc", "composition_delta.tsv")
-if (file.exists(delta)) kable(fread(delta), digits = 2)
-```
-
-```{r, fig.width=8, fig.height=9}
-figure(file.path(d, "qc", "plots", "composition_stacked_bar.png"), width = 8)
-```
-
-# PCA and sample distances
-
-```{r}
-explore_dirs <- list.dirs(file.path(d, "explore"), recursive = FALSE)
-for (g in explore_dirs) {
-  cat(sprintf("\n\n## %s\n\n", basename(g)))
-  coords <- file.path(g, "pca_coords.tsv")
-  if (file.exists(coords)) kable(head(fread(coords), 10), digits = 3)
-  figure(file.path(g, "pca.png"), width = 6)
-  figure(file.path(g, "sample_distance_heatmap.png"), width = 6)
-}
-```
-
-# Differential expression
-
-```{r}
-kable(de_summary)
-```
-
-```{r}
-kable(fread(file.path(d, "de", "concordance.tsv")), digits = 3)
-```
-
-```{r, results='asis'}
-de_dirs <- list.dirs(file.path(d, "de"), recursive = FALSE)
-for (cdir in de_dirs) {
-  sig <- file.path(cdir, "de_significant.tsv")
-  if (!file.exists(sig)) next
-  s <- fread(sig)
-  cat(sprintf("\n\n## %s\n\n", basename(cdir)))
-  if (nrow(s) > 0) {
-    print(kable(head(s[order(padj)][, .(mirna, log2FC_shrunk, padj, direction, sig_lfc1)], 20), digits = 3))
+# Embed a published figure as base64 so the HTML is self-contained even when
+# the pipeline outdir path is absolute; warn inline when missing. Prints
+# internally so calls inside loops still render.
+img <- function(p, width = "100%") {
+  if (file.exists(p)) {
+    print(htmltools::img(src = knitr::image_uri(p), width = width))
   } else {
-    cat("_No significant miRNAs._\n")
+    cat(sprintf("_(figure not available: `%s`)_\n\n", p))
   }
+  invisible(NULL)
+}
+
+show_dt <- function(df, caption = NULL) {
+  if (is.null(df) || nrow(df) == 0) {
+    cat("_(no data)_\n\n")
+    return(invisible(NULL))
+  }
+  print(datatable(df, rownames = FALSE, caption = caption,
+                  options = list(pageLength = 15, scrollX = TRUE, autoWidth = TRUE)))
+  invisible(NULL)
+}
+
+verbatim <- function(lines) {
+  cat("```\n")
+  cat(lines, sep = "\n")
+  cat("\n```\n\n")
 }
 ```
 
 ```{r}
-for (cdir in list.dirs(file.path(d, "de"), recursive = FALSE)) {
-  v <- file.path(cdir, "plots", "volcano.png")
-  if (file.exists(v)) figure(v, width = 6)
+run_manifest <- read_tsv(rdir("run_manifest.tsv"))
+manifest_val <- function(k, default = "NA") {
+  if (is.null(run_manifest)) return(default)
+  hit <- run_manifest$value[run_manifest$key == k]
+  if (length(hit) == 0) default else as.character(hit[1])
 }
 ```
 
-# isomiRs
-
-```{r, results='asis'}
-if (isTRUE(params$run_isomir) && dir.exists(file.path(d, "isomir"))) {
-  f <- file.path(d, "isomir", "isomir_profile_by_sample.tsv")
-  if (file.exists(f)) kable(head(fread(f), 30), digits = 3) else cat("_isomiR tables not found._\n")
-} else {
-  cat("_Phase 3 (isomiRs) not enabled or not available._\n")
-}
-```
-
-# Functional enrichment
-
-```{r, results='asis'}
-if (isTRUE(params$run_functional) && dir.exists(file.path(d, "functional"))) {
-  cats <- list.dirs(file.path(d, "functional"), recursive = FALSE)
-  for (cdir in cats) {
-    cat(sprintf("\n\n## %s\n\n", basename(cdir)))
-    for (f in c("ora_up.tsv", "ora_down.tsv")) {
-      p <- file.path(cdir, f)
-      if (file.exists(p)) { cat(sprintf("**%s**\n\n", f)); print(kable(head(fread(p), 20), digits = 3)) }
-    }
+```{r, echo=FALSE, results='asis'}
+if (identical(scope, "run")) {
+  cat(sprintf("\n`run_date`: **%s** &nbsp;|&nbsp; `outdir`: `%s`\n\n",
+              manifest_val("run_date"), manifest_val("outdir")))
+  if (!is.na(manifest_val("nfcore_version", NA))) {
+    cat(sprintf("nf-core/smrnaseq: **%s** &nbsp;|&nbsp; Nextflow: **%s**\n",
+                manifest_val("nfcore_version"), manifest_val("nextflow_version")))
   }
 } else {
-  cat("_Phase 3 (functional) not enabled or not available._\n")
+  cat(sprintf("\nContrast: **%s** &nbsp;|&nbsp; `run_date`: **%s**\n\n",
+              cid, manifest_val("run_date")))
 }
 ```
 
-# Read probes
+```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
+cat("# Summary\n\n")
 
-```{r, results='asis'}
-pf <- file.path(d, "probes")
-if (dir.exists(pf)) {
-  s <- file.path(pf, "probe_summary.tsv")
-  if (file.exists(s)) {
-    cat("**probe_summary.tsv**\n\n")
-    print(kable(head(fread(s), 40), digits = 3))
-  }
-  u <- file.path(pf, "top_unknown_by_sample.tsv")
-  if (file.exists(u)) {
-    cat("\n\n**top_unknown_by_sample.tsv** (most abundant 'unknown' reads per sample)\n\n")
-    print(kable(head(fread(u), 20), digits = 3))
-  }
+de_summary <- read_tsv(ddir("de", "de_summary.tsv"))
+qc_table   <- read_tsv(ddir("qc", "qc_table.tsv"))
+sample_index <- read_tsv(rdir("sample_index.tsv"))
+
+n_samples   <- if (!is.null(sample_index)) nrow(sample_index) else NA
+main_cids   <- if (!is.null(de_summary)) sort(unique(de_summary$contrast_id[de_summary$run == "main"])) else character(0)
+n_contrasts <- length(main_cids)
+
+cat(sprintf("- Samples analysed: **%s**\n", ifelse(is.na(n_samples), "NA", n_samples)))
+cat(sprintf("- Contrasts: **%d** (%s)\n\n", n_contrasts, paste(main_cids, collapse = ", ")))
+
+main_summary <- if (!is.null(de_summary)) de_summary[run == "main"] else NULL
+show_dt(main_summary, "Per-contrast DE summary (main run)")
+```
+
+```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
+cat("\n# Audit\n\n")
+audit <- rdir("audit.md")
+if (file.exists(audit)) verbatim(readLines(audit, warn = FALSE)) else cat("_(audit.md missing)_\n\n")
+```
+
+```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
+cat("\n# QC and flags\n\n")
+cat("Samples are flagged, never excluded. A flag can be removed from the sensitivity check with `sensitivity_exclude_flags`.\n\n")
+
+qc_table <- read_tsv(ddir("qc", "qc_table.tsv"))
+qc_flags <- read_tsv(ddir("qc", "qc_flags.tsv"))
+qa       <- read_tsv(rdir("qa_report.tsv"))
+
+show_dt(qc_table, "Per-sample QC")
+show_dt(qc_flags, "Flagged samples")
+```
+
+```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
+cat("\n## QC overview\n\n")
+img(ddir("qc", "plots", "qc_overview.png"))
+```
+
+```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
+cat("\n# Composition\n\n")
+cat("Read composition by RNA class from mirTrace. Full biotype annotation (snoRNA, snRNA, ...) is a later phase.\n\n")
+show_dt(read_tsv(ddir("qc", "composition_by_sample.tsv")), "Composition per sample")
+show_dt(read_tsv(ddir("qc", "composition_delta.tsv")), "Per-contrast composition delta")
+img(ddir("qc", "plots", "composition_stacked_bar.png"))
+```
+
+```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
+cat("\n# PCA and sample distances\n\n")
+qc_dir <- ddir("qc")
+groups <- if (dir.exists(qc_dir)) basename(list.dirs(qc_dir, recursive = FALSE)) else character(0)
+groups <- setdiff(groups, "plots")
+if (length(groups) == 0) {
+  cat("_(no per-group PCA found)_\n\n")
 } else {
-  cat("_No probe file provided (read probes disabled)._\n")
+  for (g in groups) {
+    cat(sprintf("\n## %s\n\n", g))
+    img(ddir("qc", g, "pca.png"))
+    img(ddir("qc", g, "sample_distance_heatmap.png"))
+    show_dt(read_tsv(ddir("qc", g, "pca_coords.tsv")), sprintf("%s PCA coordinates", g))
+  }
 }
 ```
 
-# Methods
+```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
+cat("\n# Differential expression\n\n")
+show_dt(read_tsv(ddir("de", "concordance.tsv")), "Concordance: main vs each sensitivity")
 
-- Counts are split 1/k across their miRNAs for multi-assigned reads, then rounded.
-- Differential expression: DESeq2 per `norm_group`. Main model `~ batch + condition` when the group has at least 2 batch levels, else `~ condition`; sensitivities: `sens_condition`, `sens_mature`, `sens_no_flagged`.
-- log2FC = treatment / reference; positive means more abundant in `treatment`.
-- `sig_lfc1` flags `padj < alpha` and `|log2FC_shrunk| >= lfc_flag`.
-- Expression filter: CPM >= `min_cpm` in at least the smallest level of the group and total count >= `min_total_count`.
+de_summary <- read_tsv(ddir("de", "de_summary.tsv"))
+main_cids <- if (!is.null(de_summary)) sort(unique(de_summary$contrast_id[de_summary$run == "main"])) else character(0)
 
-# Limitations
+cat("\n## Significant miRNAs per contrast {.tabset .tabset-pills}\n\n")
+if (length(main_cids) == 0) {
+  cat("_(no contrasts)_\n\n")
+} else {
+  for (c in main_cids) {
+    cat(sprintf("\n### %s\n\n", c))
+    img(ddir("de", c, "plots", "volcano.png"))
+    show_dt(read_tsv(ddir("de", c, "de_significant_lfc1.tsv")),
+            sprintf("%s: padj < alpha and |log2FC_shrunk| > lfc_flag", c))
+  }
+}
+```
 
-- Composition percentages are relative to the small RNA content of each sample; they are compositional, not absolute.
-- DE is relative to the total miRNA fraction, not absolute abundance.
-- Only fragments derived from snoRNA are captured by this library.
-- Small n; interpret per-contrast results with care.
+```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
+cat("\n# Cross-contrast comparison\n\n")
+cc <- ddir("de", "contrast_comparison")
+if (!dir.exists(cc)) {
+  cat("_(contrast_comparison not available)_\n\n")
+} else {
+  cat("Membership of DE miRNAs across contrasts. `combined` is direction-agnostic (padj < alpha); `up`/`down` use padj < alpha and |log2FC_shrunk| > lfc_flag. The Venn needs at most `venn_max` contrasts; above that, the UpSet is the view.\n\n")
+  cat("\n## combined {.tabset .tabset-pills}\n\n")
+  cat("\n### UpSet\n\n"); img(file.path(cc, "plots", "upset", "combined.png"))
+  cat("\n### Venn\n\n");  img(file.path(cc, "plots", "venn",  "combined.png"))
+  cat("\n### Table\n\n"); show_dt(read_tsv(file.path(cc, "tables", "contrast_count_combined.tsv")), "combined")
+
+  cat("\n## up {.tabset .tabset-pills}\n\n")
+  cat("\n### UpSet\n\n"); img(file.path(cc, "plots", "upset", "up.png"))
+  cat("\n### Venn\n\n");  img(file.path(cc, "plots", "venn",  "up.png"))
+  cat("\n### Table\n\n"); show_dt(read_tsv(file.path(cc, "tables", "contrast_count_up.tsv")), "up (lfc1)")
+
+  cat("\n## down {.tabset .tabset-pills}\n\n")
+  cat("\n### UpSet\n\n"); img(file.path(cc, "plots", "upset", "down.png"))
+  cat("\n### Venn\n\n");  img(file.path(cc, "plots", "venn",  "down.png"))
+  cat("\n### Table\n\n"); show_dt(read_tsv(file.path(cc, "tables", "contrast_count_down.tsv")), "down (lfc1)")
+}
+```
+
+```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
+cat("\n# isomiRs\n\n")
+iso <- ddir("isomir")
+if (dir.exists(iso)) {
+  f <- list.files(iso, pattern = "\\.png$", full.names = TRUE)
+  if (length(f) == 0) cat("_(no isomiR figure)_\n\n") else for (p in f) img(p)
+  show_dt(read_tsv(file.path(iso, "isomir_summary.tsv")))
+} else {
+  cat("_(isomiR module not run)_\n\n")
+}
+
+cat("\n# Functional enrichment\n\n")
+fun <- ddir("functional")
+if (dir.exists(fun)) {
+  f <- list.files(fun, pattern = "\\.png$", full.names = TRUE)
+  if (length(f) == 0) cat("_(no functional figure)_\n\n") else for (p in f) img(p)
+  show_dt(read_tsv(file.path(fun, "functional_summary.tsv")))
+} else {
+  cat("_(functional module not run)_\n\n")
+}
+
+cat("\n# Read probes\n\n")
+pr <- ddir("probes")
+if (dir.exists(pr)) {
+  show_dt(read_tsv(file.path(pr, "probe_summary.tsv")))
+  show_dt(read_tsv(file.path(pr, "probe_hits.tsv")))
+} else {
+  cat("_(probe module not run)_\n\n")
+}
+```
+
+```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
+cat("\n# Methods and thresholds\n\n")
+show_dt(read_tsv(rdir("params_used.tsv")), "Parameters used")
+show_dt(read_tsv(rdir("thresholds_used.tsv")), "Thresholds used")
+show_dt(read_tsv(rdir("software_versions.tsv")), "Software versions")
+
+cat("\n# Limitations\n\n")
+cat("- DE is DESeq2 on miRNA counts (`count_source`); the design is chosen per group (`~ batch + condition` when the batch is estimable, else `~ condition`).\n")
+cat("- `sens_condition` (cell-line groups with a usable batch) is the contrast without the batch term, for comparison.\n")
+cat("- Composition is mirTrace RNA classes; full biotype annotation is a later phase.\n")
+cat("- Samples are flagged per QC but never dropped from `main`.\n")
+```
+
+```{r, eval = identical(scope, "contrast"), echo=FALSE, results='asis'}
+cat("\n# Summary\n\n")
+de_master <- read_tsv(ddir("de", cid, "de_master.tsv"))
+thr <- read_tsv(rdir("thresholds_used.tsv"))
+thr_val <- function(k) if (!is.null(thr) && k %in% thr$parameter) as.numeric(thr$value[thr$parameter == k][1]) else NA_real_
+alpha_val <- thr_val("alpha")
+if (is.null(de_master)) {
+  cat("_(no DE table for this contrast)_\n\n")
+} else {
+  cat(sprintf("- Tested miRNAs: **%d**\n", nrow(de_master)))
+  cat(sprintf("- Significant (padj < %g): **%d**\n", alpha_val,
+              sum(!is.na(de_master$padj) & de_master$padj < alpha_val)))
+  cat(sprintf("- Significant and |log2FC_shrunk| > lfc_flag: **%d**\n\n",
+              sum(de_master$sig_lfc1, na.rm = TRUE)))
+}
+```
+
+```{r, eval = identical(scope, "contrast"), echo=FALSE, results='asis'}
+cat("\n# PCA and volcano\n\n")
+img(ddir("de", cid, "plots", "pca.png"))
+img(ddir("de", cid, "plots", "volcano.png"))
+```
+
+```{r, eval = identical(scope, "contrast"), echo=FALSE, results='asis'}
+cat("\n# Differential expression\n\n")
+cat("`de_master` holds every tested miRNA; `de_significant` filters padj < alpha; `de_significant_lfc1` adds |log2FC_shrunk| > lfc_flag.\n\n")
+show_dt(read_tsv(ddir("de", cid, "de_master.tsv")), sprintf("%s: de_master", cid))
+```
+
+```{r, eval = identical(scope, "contrast"), echo=FALSE, results='asis'}
+cat("\n# Top results\n\n")
+sig <- read_tsv(ddir("de", cid, "de_significant_lfc1.tsv"))
+if (!is.null(sig) && nrow(sig) > 0) {
+  top <- sig[order(-abs(log2FC_shrunk))][seq_len(min(25, .N))]
+  show_dt(top, sprintf("%s: top 25 by |log2FC_shrunk|", cid))
+} else {
+  cat("_(no miRNA passes padj < alpha and |log2FC_shrunk| > lfc_flag)_\n\n")
+}
+```
+
+```{r, eval = identical(scope, "contrast"), echo=FALSE, results='asis'}
+cat("\n# Sensitivities\n\n")
+conc <- read_tsv(ddir("de", "concordance.tsv"))
+if (!is.null(conc)) {
+  show_dt(conc[contrast_id == cid], sprintf("%s: main vs each sensitivity", cid))
+} else {
+  cat("_(no concordance table)_\n\n")
+}
+```
+
+```{r, eval = identical(scope, "contrast"), echo=FALSE, results='asis'}
+cat("\n# Methods and thresholds\n\n")
+show_dt(read_tsv(rdir("params_used.tsv")), "Parameters used")
+show_dt(read_tsv(rdir("thresholds_used.tsv")), "Thresholds used")
+```
+
+```{r, echo=FALSE, results='asis'}
+cat(sprintf("\n---\n_Report generated %s._\n", format(Sys.time(), "%Y-%m-%d %H:%M")))
+```
