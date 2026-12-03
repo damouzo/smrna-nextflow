@@ -75,10 +75,14 @@ process BUILD_COUNTS {
     val  isomir_max_shift_5p
     val  isomir_max_shift_3p
     val  isomir_min_len
+    val  min_cpm
+    val  min_total_count
 
     output:
     path 'deliverables/counts/counts_mirtop.tsv', emit: counts_mirtop
     path 'deliverables/qc/qc_table.tsv',          emit: qc_table
+    path 'deliverables/qc/top_unknown_sequences.tsv', emit: top_unknown
+    path 'raw/qc/read_funnel_base.tsv',           emit: read_funnel
     path 'raw/counts/counts_mature.tsv',          emit: counts_mature
     path 'raw/counts/isomir_filtered.tsv.gz',     emit: isomir_filtered
 
@@ -90,6 +94,8 @@ process BUILD_COUNTS {
         --isomir_exclude_variants "${isomir_exclude_variants}" \\
         --isomir_max_shift_5p ${isomir_max_shift_5p} \\
         --isomir_max_shift_3p ${isomir_max_shift_3p} \\
-        --isomir_min_len ${isomir_min_len}
+        --isomir_min_len ${isomir_min_len} \\
+        --min_cpm ${min_cpm} \\
+        --min_total_count ${min_total_count}
     """
 }

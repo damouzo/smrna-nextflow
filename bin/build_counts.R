@@ -6,6 +6,7 @@ suppressPackageStartupMessages({
   library(optparse)
   library(data.table)
   library(jsonlite)
+  library(ggplot2)
 })
 
 option_list <- list(
@@ -20,13 +21,18 @@ option_list <- list(
   make_option("--isomir_max_shift_3p", type = "integer",
               help = "max absolute 3' shift kept [required]"),
   make_option("--isomir_min_len", type = "integer",
-              help = "min read length kept [required]")
+              help = "min read length kept [required]"),
+  make_option("--min_cpm", type = "double",
+              help = "min CPM used by the DE expression filter [required]"),
+  make_option("--min_total_count", type = "double",
+              help = "min total count used by the DE expression filter [required]")
 )
 opt <- parse_args(OptionParser(option_list = option_list,
                                description = "Build the miRNA count matrix and QC table."))
 
 for (a in c("nfcore_dir", "samplesheet", "isomir_exclude_variants",
-            "isomir_max_shift_5p", "isomir_max_shift_3p", "isomir_min_len")) {
+            "isomir_max_shift_5p", "isomir_max_shift_3p", "isomir_min_len",
+            "min_cpm", "min_total_count")) {
   if (is.null(opt[[a]]) || !nzchar(as.character(opt[[a]]))) {
     stop(sprintf("Missing required argument --%s. Run with --help for usage.", a), call. = FALSE)
   }
@@ -94,6 +100,10 @@ counts_mirtop  <- round(agg_raw)                       # miRNA x sample
 # rowsum keeps first-appearance order; sort by name so reruns diff cleanly.
 counts_mirtop  <- counts_mirtop[order(rownames(counts_mirtop)), , drop = FALSE]
 read_tot       <- colSums(contrib)
+# Rounded total kept after the isomiR filter. Defining it from the rounded
+# matrix (not the pre-rounding split) keeps the funnel asserts exact: every
+# downstream subset (DE-matrix filter) is <= this total.
+reads_after_isomir <- colSums(counts_mirtop)
 
 canon <- as.integer(dt_f$iso_5p) == 0 & as.integer(dt_f$iso_3p) == 0 &
   as.integer(dt_f$iso_add3p) == 0 & as.integer(dt_f$iso_snp) == 0
@@ -138,17 +148,79 @@ st_gen <- st[grepl("_mature_hairpin_genome$", Sample)]
 genome_pct <- setNames(as.numeric(st_gen$reads_mapped_percent),
                        sub("_mature_hairpin_genome$", "", st_gen$Sample))
 
-rnatype_pct <- function(s) {
+# Per-sample mirTrace categories: percentage and total classified reads.
+rnatype_totals <- function(s) {
   p <- file.path(mirtrace_dir, s, "mirtrace-stats-rnatype.tsv")
   if (!file.exists(p)) die(sprintf("Missing mirTrace rnatype file: %s", p))
   rt <- fread(p)
   setnames(rt, names(rt), c("RNA_TYPE", "value"))
   v <- setNames(as.numeric(rt$value), rt$RNA_TYPE)
   cats <- c("miRNA", "tRNA", "rRNA", "artifact", "unknown")
-  # percentage of each category; missing categories become 0
-  sapply(cats, function(k) if (k %in% names(v)) 100 * v[[k]] / sum(v) else 0)
+  tot <- sapply(cats, function(k) if (k %in% names(v)) v[[k]] else 0)
+  list(pct = 100 * tot / sum(v), total = sum(v))
 }
-mt <- vapply(samples, rnatype_pct, numeric(5))         # 5 x n
+rt_all <- lapply(samples, rnatype_totals); names(rt_all) <- samples
+mt <- vapply(rt_all, function(x) x$pct, numeric(5))    # 5 x n
+reads_mirtrace_passed <- vapply(rt_all, function(x) x$total, numeric(1))
+
+# Collapsed FASTA reader (headers '>seq_N_xCOUNT [rnatype:CLASS]').
+parse_collapsed_fasta <- function(path) {
+  lines <- readLines(path, warn = FALSE)
+  is_hdr <- startsWith(lines, ">")
+  hdr  <- lines[is_hdr]
+  seqs <- toupper(lines[!is_hdr])
+  if (length(hdr) != length(seqs)) die(sprintf("Malformed collapsed FASTA: %s", path))
+  name  <- sub("^>", "", hdr)
+  count <- suppressWarnings(as.numeric(sub(".*_x", "", sub(" .*$", "", name))))
+  data.table(seq = seqs, count = count)[!is.na(seq) & nzchar(seq) & !is.na(count)]
+}
+all_fasta_path <- function(s) file.path(mirtrace_dir, s, "qc_passed_reads.all.collapsed",
+                                        paste0(s, ".fastp.fasta"))
+unk_fasta_path <- function(s) file.path(mirtrace_dir, s, "qc_passed_reads.rnatype_unknown.collapsed",
+                                        paste0(s, ".fastp.fasta"))
+
+end_stats <- list(); top_unknown_rows <- list()
+for (s in samples) {
+  fa <- all_fasta_path(s)
+  if (!file.exists(fa)) die(sprintf("Missing collapsed FASTA: %s", fa))
+  reads <- parse_collapsed_fasta(fa)
+  last  <- reads[, .(n = sum(count)), by = .(last = substr(seq, nchar(seq), nchar(seq)))]
+  last  <- last[order(-n)]
+  end_stats[[s]] <- data.table(
+    sample_id = s,
+    last_base = last$last[1],
+    pct_last_base = 100 * last$n[1] / sum(last$n),
+    pct_ends_ggg = 100 * mean(grepl("G{3,}$", reads$seq))   # unique sequences
+  )
+
+  uf <- unk_fasta_path(s)
+  if (!file.exists(uf)) die(sprintf("Missing mirTrace unknown FASTA: %s", uf))
+  unk <- parse_collapsed_fasta(uf)
+  unk <- unk[, .(count = sum(count)), by = seq][order(-count)]
+  t5  <- head(unk, 5)
+  top_unknown_rows[[s]] <- data.table(
+    sample_id = s, rank = seq_len(nrow(t5)), sequence = t5$seq,
+    length = nchar(t5$seq), reads = t5$count,
+    pct_of_passed = 100 * t5$count / reads_passed[s]
+  )
+}
+end_stats_dt <- rbindlist(end_stats)
+top_unknown  <- rbindlist(top_unknown_rows)
+
+# Reads entering the DE matrix, per sample: the group's rounded counts after the
+# same CPM/count filter DESeq2 applies for the group's main run. Mirrors the
+# filter in deseq2_group.R (single source: the counts are identical).
+de_tot <- setNames(rep(NA_real_, length(samples)), samples)
+for (g in unique(as.character(meta$norm_group))) {
+  sel <- samples[as.character(meta$norm_group) == g]
+  if (length(sel) == 0) next
+  cond <- as.character(meta$condition[match(sel, samples)])
+  mat  <- counts_mirtop[, sel, drop = FALSE]
+  cpm  <- sweep(mat, 2, pmax(colSums(mat), 1), "/") * 1e6
+  min_samples <- min(table(cond))
+  keep <- rowSums(cpm >= opt$min_cpm) >= min_samples & rowSums(mat) >= opt$min_total_count
+  de_tot[sel] <- colSums(mat[keep, , drop = FALSE])
+}
 
 qc <- data.table(
   sample_id             = samples,
@@ -172,13 +244,105 @@ qc <- data.table(
 )
 
 # ------------------------------------------------------------------------
+# Read funnel (base): coherence table built by code, never by hand
+# ------------------------------------------------------------------------
+top1      <- top_unknown[rank == 1]
+top1_seq  <- top1$sequence[match(samples, top1$sample_id)]
+top1_pct  <- top1$pct_of_passed[match(samples, top1$sample_id)]
+top5_pct  <- top_unknown[, .(pct = sum(pct_of_passed)), by = sample_id]
+top5_pct  <- top5_pct$pct[match(samples, top5_pct$sample_id)]
+
+funnel <- data.table(
+  sample_id              = samples,
+  condition              = as.character(meta$condition),
+  norm_group             = as.character(meta$norm_group),
+  reads_raw              = as.numeric(reads_raw),
+  reads_passed_fastp     = as.numeric(reads_passed),
+  pct_passed             = 100 * reads_passed / reads_raw,
+  reads_mirtrace_passed  = as.numeric(reads_mirtrace_passed),
+  pct_mirtrace_of_passed = 100 * reads_mirtrace_passed / reads_passed,
+  reads_mirtop_assigned  = as.numeric(mirtop_raw_total),
+  pct_mirtop_of_passed   = 100 * mirtop_raw_total / reads_passed,
+  reads_after_isomir     = as.numeric(reads_after_isomir),
+  pct_isomir_kept        = 100 * reads_after_isomir / mirtop_raw_total,
+  multi_assigned_frac    = as.numeric(multi_frac),
+  reads_in_de_matrix     = as.numeric(de_tot[samples]),
+  pct_de_of_passed       = 100 * de_tot[samples] / reads_passed,
+  last_base              = end_stats_dt$last_base,
+  pct_last_base          = end_stats_dt$pct_last_base,
+  pct_ends_ggg           = end_stats_dt$pct_ends_ggg,
+  top1_unknown_seq       = top1_seq,
+  top1_unknown_pct       = top1_pct,
+  top5_unknown_pct       = top5_pct
+)
+
+# Coherence asserts: fail the task on any impossible row. A 0.1% tolerance
+# absorbs the rounding of the 1/k split (reads_after_isomir) and mirTrace's
+# own counting; the strict ordering reads_raw >= reads_passed holds exactly.
+tol <- 1e-3
+assert_le <- function(a, b, label) {
+  bad <- which(as.numeric(a) > as.numeric(b) * (1 + tol) + 1)
+  if (length(bad) > 0) {
+    die(sprintf("read_funnel coherence failed: %s for %s (%.0f > %.0f)",
+                label, paste(samples[bad], collapse = ", "), a[bad], b[bad]))
+  }
+}
+assert_le(reads_passed,          reads_raw,              "reads_passed_fastp > reads_raw")
+assert_le(reads_mirtrace_passed, reads_passed,           "reads_mirtrace_passed > reads_passed_fastp")
+assert_le(mirtop_raw_total,      reads_mirtrace_passed,  "reads_mirtop_assigned > reads_mirtrace_passed")
+assert_le(reads_after_isomir,    mirtop_raw_total,       "reads_after_isomir > reads_mirtop_assigned")
+assert_le(de_tot[samples],       reads_after_isomir,     "reads_in_de_matrix > reads_after_isomir")
+pct_cols <- c("pct_passed", "pct_mirtrace_of_passed", "pct_mirtop_of_passed",
+              "pct_isomir_kept", "pct_de_of_passed", "pct_last_base", "pct_ends_ggg",
+              "top1_unknown_pct", "top5_unknown_pct")
+for (col in pct_cols) {
+  v <- funnel[[col]]
+  bad <- which(!is.na(v) & (v < -tol | v > 100 + tol))
+  if (length(bad) > 0) {
+    die(sprintf("read_funnel coherence failed: %s out of [0,100] for %s",
+                col, paste(samples[bad], collapse = ", ")))
+  }
+}
+message(sprintf("read_funnel asserts ok: %d samples coherent.", length(samples)))
+
+# ------------------------------------------------------------------------
+# Read length distribution (mirTrace)
+# ------------------------------------------------------------------------
+len_rows <- lapply(samples, function(s) {
+  p <- file.path(mirtrace_dir, s, "mirtrace-stats-length.tsv")
+  if (!file.exists(p)) die(sprintf("Missing mirTrace length file: %s", p))
+  lt <- fread(p); setnames(lt, names(lt), c("length", "reads"))
+  lt[, sample_id := s]
+  lt
+})
+len_dt <- rbindlist(len_rows)
+len_dt[, length := as.integer(length)]
+len_dt[, frac := reads / sum(reads), by = sample_id]
+mean_len <- len_dt[, .(frac = mean(frac)), by = length]
+
+dir.create("deliverables/qc/plots", recursive = TRUE, showWarnings = FALSE)
+p_len <- ggplot(len_dt, aes(length, frac, group = sample_id)) +
+  geom_line(alpha = 0.12, colour = "grey40") +
+  geom_line(data = mean_len, aes(length, frac), inherit.aes = FALSE,
+            colour = "firebrick", linewidth = 1) +
+  coord_cartesian(xlim = c(0, 60)) +
+  labs(x = "read length (nt)", y = "fraction of reads",
+       title = "Read length distribution (mirTrace)") +
+  theme_bw()
+ggsave("deliverables/qc/plots/read_length_distribution.pdf", p_len, width = 7, height = 5, device = "pdf")
+ggsave("deliverables/qc/plots/read_length_distribution.png", p_len, width = 7, height = 5, dpi = 150)
+
+# ------------------------------------------------------------------------
 # Outputs (published by Nextflow: deliverables/ and raw/ subtrees)
 # ------------------------------------------------------------------------
 dir.create("deliverables/counts", recursive = TRUE, showWarnings = FALSE)
 dir.create("deliverables/qc",     recursive = TRUE, showWarnings = FALSE)
 dir.create("raw/counts",          recursive = TRUE, showWarnings = FALSE)
+dir.create("raw/qc",              recursive = TRUE, showWarnings = FALSE)
 
 fwrite(qc, "deliverables/qc/qc_table.tsv", sep = "\t", quote = FALSE, na = "")
+fwrite(funnel, "raw/qc/read_funnel_base.tsv", sep = "\t", quote = FALSE, na = "")
+fwrite(top_unknown, "deliverables/qc/top_unknown_sequences.tsv", sep = "\t", quote = FALSE, na = "")
 
 counts_out <- data.table(mirna = rownames(counts_mirtop), as.data.table(counts_mirtop))
 setnames(counts_out, c("mirna", samples))

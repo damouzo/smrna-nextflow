@@ -24,6 +24,7 @@ option_list <- list(
   make_option("--min_overlap_frac", type = "double", help = "bedtools -f [required]"),
   make_option("--biotype_priority", type = "character", help = "comma-separated class priority [required]"),
   make_option("--de_classes", type = "character", help = "comma-separated classes with feature-level DE [required]"),
+  make_option("--run_de", type = "logical", default = TRUE, help = "run per-class DE (false = composition only) [default TRUE]"),
   make_option("--min_cpm", type = "double", help = "min CPM [required]"),
   make_option("--min_total_count", type = "double", help = "min total count [required]"),
   make_option("--alpha", type = "double", help = "FDR threshold [required]"),
@@ -137,10 +138,10 @@ assign_sample <- function(sample) {
 
   sam <- fread(sam_file, header = FALSE, skip = "@", select = 1:11)
   if (nrow(sam) == 0) {
-    return(list(counts = data.table(class = "unaligned", count = total_reads),
+    return(list(counts = data.table(class = "unmapped", count = total_reads),
                 features = data.table(), stats = data.table(
-                  sample = sample, total_reads = total_reads, unaligned = total_reads,
-                  multimap_gt_max = 0, annotated = 0, unannotated = 0)))
+                  sample = sample, total_reads = total_reads, unmapped = total_reads,
+                  multimap_gt_max = 0, annotated = 0, mapped_unannotated = 0)))
   }
   setnames(sam, c("qname", "flag", "rname", "pos", "mapq", "cigar",
                   "rnext", "pnext", "tlen", "seq", "qual"),
@@ -155,14 +156,14 @@ assign_sample <- function(sample) {
   reads <- merge(reads, n_by_read, by = "qname", all.x = TRUE)
   reads[is.na(n_align), n_align := 0L]
 
-  unaligned <- sum(reads$count[reads$n_align == 0L])
+  unmapped  <- sum(reads$count[reads$n_align == 0L])
   multimap  <- sum(reads$count[reads$n_align > opt$bowtie_max_hits])
 
   assignable <- reads[n_align >= 1L & n_align <= opt$bowtie_max_hits]
   aln <- sam[qname %in% assignable$qname]
   aln <- merge(aln, assignable[, .(qname, count, n_align)], by = "qname")
 
-  records <- 0; unannotated <- 0; feature_dt <- data.table()
+  records <- 0; mapped_unannotated <- 0; feature_dt <- data.table()
   class_counts <- data.table(class = character(), count = numeric())
   if (nrow(aln) > 0) {
     reads_bed <- paste0(sample, ".reads.bed")
@@ -187,24 +188,24 @@ assign_sample <- function(sample) {
       class_counts <- best[, .(count = sum(w)), by = .(class)]
       feature_dt <- best[class %in% de_classes, .(count = sum(w)), by = .(feature = a_feature, class)]
       annotated_w <- sum(best$w)
-      unannotated <- sum(assignable$count) - annotated_w
+      mapped_unannotated <- sum(assignable$count) - annotated_w
     } else {
       annotated_w <- 0
-      unannotated <- sum(assignable$count)
+      mapped_unannotated <- sum(assignable$count)
     }
   }
 
   counts <- rbindlist(list(
     class_counts[, .(class, count)],
-    data.table(class = "unaligned", count = unaligned),
+    data.table(class = "unmapped", count = unmapped),
     data.table(class = "multimap_gt_max", count = multimap),
-    data.table(class = "unannotated", count = unannotated)
+    data.table(class = "mapped_unannotated", count = mapped_unannotated)
   ), fill = TRUE)
 
-  stats <- data.table(sample = sample, total_reads = total_reads, unaligned = unaligned,
+  stats <- data.table(sample = sample, total_reads = total_reads, unmapped = unmapped,
                       multimap_gt_max = multimap,
-                      annotated = total_reads - unaligned - multimap - unannotated,
-                      unannotated = unannotated)
+                      annotated = total_reads - unmapped - multimap - mapped_unannotated,
+                      mapped_unannotated = mapped_unannotated)
   file.remove(sam_file)
   list(counts = counts, features = feature_dt, stats = stats)
 }
@@ -222,7 +223,7 @@ for (s in samples) {
 counts_long <- rbindlist(all_counts, fill = TRUE)
 counts_long <- counts_long[, .(count = sum(count)), by = .(class, sample)]
 
-class_order <- c(priority, "unannotated", "multimap_gt_max", "unaligned")
+class_order <- c(priority, "mapped_unannotated", "multimap_gt_max", "unmapped")
 counts_wide <- dcast(counts_long, class ~ sample, value.var = "count", fill = 0)
 counts_wide[, class := factor(class, levels = intersect(class_order, class))]
 setorder(counts_wide, class)
@@ -303,7 +304,7 @@ run_de_class <- function(cl) {
            sep = "\t", quote = FALSE, na = "")
   }
 }
-for (cl in de_classes) run_de_class(cl)
+if (isTRUE(opt$run_de)) for (cl in de_classes) run_de_class(cl)
 
 # ------------------------------------------------------------------------
 # Outputs

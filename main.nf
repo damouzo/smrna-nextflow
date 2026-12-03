@@ -54,11 +54,13 @@ workflow {
     def thr_keys = ['count_source', 'isomir_exclude_variants', 'isomir_max_shift_5p',
                     'isomir_max_shift_3p', 'isomir_min_len', 'qc_min_mirna_frac',
                     'qc_max_trna_frac', 'qc_max_rrna_frac', 'qc_min_mirna_reads',
+                    'qc_max_dominant_frac',
                     'sensitivity_exclude_flags', 'min_cpm', 'min_total_count', 'alpha',
                     'lfc_flag', 'venn_max', 'shrink_type', 'n_top_var', 'isomir_min_reads',
                     'min_sig_mirnas', 'seed', 'trim3p', 'bowtie_mismatches',
                     'bowtie_max_hits', 'min_overlap_frac', 'probe_mismatches',
-                    'probe_min_len', 'probe_top_unknown_n', 'probe_top_hits_n']
+                    'probe_min_len', 'probe_top_unknown_n', 'probe_top_hits_n',
+                    'de_classes', 'biotype_run_de']
     new File(run_info_dir, "thresholds_used.tsv").text =
         "parameter\tvalue\n" + thr_keys.findAll { k -> params[k] != null }
             .collect { k -> "${k}\t${params[k]}" }.join("\n") + "\n"
@@ -94,12 +96,15 @@ workflow {
         params.isomir_exclude_variants,
         params.isomir_max_shift_5p,
         params.isomir_max_shift_3p,
-        params.isomir_min_len
+        params.isomir_min_len,
+        params.min_cpm,
+        params.min_total_count
     )
 
     // ---- QC and composition (bin/qc_composition.R) ------------------------
     QC_COMPOSITION(
         BUILD_COUNTS.out.qc_table,
+        BUILD_COUNTS.out.read_funnel,
         VALIDATE_INPUTS.out.samplesheet,
         VALIDATE_INPUTS.out.contrasts,
         file("${projectDir}/bin/qc_composition.R"),
@@ -107,6 +112,7 @@ workflow {
         params.qc_max_trna_frac,
         params.qc_max_rrna_frac,
         params.qc_min_mirna_reads,
+        params.qc_max_dominant_frac,
         params.seed
     )
 
@@ -178,6 +184,7 @@ workflow {
             params.min_overlap_frac,
             params.biotype_priority,
             params.de_classes,
+            params.biotype_run_de,
             params.min_cpm,
             params.min_total_count,
             params.alpha,

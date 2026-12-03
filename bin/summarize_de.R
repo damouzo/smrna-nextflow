@@ -5,6 +5,7 @@
 suppressPackageStartupMessages({
   library(optparse)
   library(data.table)
+  library(ggplot2)
 })
 
 option_list <- list(
@@ -104,11 +105,50 @@ concordance <- if (length(conc_rows) > 0) rbindlist(conc_rows) else
              n_common = integer(), spearman_log2fc = numeric(), n_sig_shared = integer())
 
 # ------------------------------------------------------------------------
-# Outputs (published to deliverables/de/)
+# deseq2_fit_summary.tsv — join the per-group fit summaries written by deseq2_group.R
+# ------------------------------------------------------------------------
+fit_files <- list.files(sens_root, pattern = "^fit_summary\\.tsv$",
+                        recursive = TRUE, full.names = TRUE)
+fit_summary <- if (length(fit_files) > 0) rbindlist(lapply(fit_files, fread), fill = TRUE) else
+  data.table()
+if (nrow(fit_summary) > 0) setorder(fit_summary, group, run, contrast_id)
+
+# ------------------------------------------------------------------------
+# Outputs (published to deliverables/de/ and run_info/). Written before the
+# figures so a plotting problem never loses the tables.
 # ------------------------------------------------------------------------
 dir.create(file.path("deliverables/de"), recursive = TRUE, showWarnings = FALSE)
 fwrite(de_summary,  "deliverables/de/de_summary.tsv",  sep = "\t", quote = FALSE, na = "")
 fwrite(concordance, "deliverables/de/concordance.tsv", sep = "\t", quote = FALSE, na = "")
 
-message(sprintf("summarize_de ok: %d summary rows, %d concordance rows, %d sensitivity runs.",
-                nrow(de_summary), nrow(concordance), length(sens_runs)))
+dir.create("run_info", recursive = TRUE, showWarnings = FALSE)
+fwrite(fit_summary, "run_info/deseq2_fit_summary.tsv", sep = "\t", quote = FALSE, na = "")
+
+# ------------------------------------------------------------------------
+# size_factor_vs_depth — per-sample DE size factor vs miRNA depth, by group
+# ------------------------------------------------------------------------
+qc_path <- file.path(opt$outdir, "deliverables/qc/qc_table.tsv")
+sf_files <- list.files(sens_root, pattern = "^size_factors\\.tsv$",
+                       recursive = TRUE, full.names = TRUE)
+sf_files <- sf_files[basename(dirname(sf_files)) != "all"]
+plot_dt <- data.table(sample_id = character(), mirna_reads_mirtop = numeric(),
+                      size_factor = numeric(), norm_group = character())
+if (length(sf_files) > 0 && file.exists(qc_path)) {
+  qc <- fread(qc_path)[, .(sample_id, mirna_reads_mirtop, condition, norm_group)]
+  sf_all <- rbindlist(lapply(sf_files, function(p) {
+    d <- fread(p); d[, group := basename(dirname(p))]; d
+  }))
+  plot_dt <- merge(sf_all, qc, by = "sample_id")
+}
+dir.create("deliverables/qc/plots", recursive = TRUE, showWarnings = FALSE)
+p_sf <- ggplot(plot_dt, aes(mirna_reads_mirtop, size_factor, color = norm_group)) +
+  geom_point(size = 2.2) +
+  scale_x_log10() +
+  labs(x = "miRNA reads (mirtop)", y = "DE size factor", color = "norm_group",
+       title = "Size factor vs miRNA depth") +
+  theme_bw()
+ggsave("deliverables/qc/plots/size_factor_vs_depth.pdf", p_sf, width = 7, height = 5, device = "pdf")
+ggsave("deliverables/qc/plots/size_factor_vs_depth.png", p_sf, width = 7, height = 5, dpi = 150)
+
+message(sprintf("summarize_de ok: %d summary rows, %d concordance rows, %d sensitivity runs, %d fit rows.",
+                nrow(de_summary), nrow(concordance), length(sens_runs), nrow(fit_summary)))

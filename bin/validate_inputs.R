@@ -138,26 +138,54 @@ if (length(unique(mir_dirs)) > 1) {
 }
 
 # ------------------------------------------------------------------------
-# 3. 3' adapter leftover: last base of collapsed reads
+# 3. 3' adapter leftover and poly-G, per sample (all collapsed FASTAs)
 # ------------------------------------------------------------------------
+# Collapsed records are '>seq_N_xCOUNT [rnatype:CLASS]' then the sequence.
+parse_collapsed <- function(path) {
+  lines <- readLines(path, warn = FALSE)
+  is_hdr <- startsWith(lines, ">")
+  hdr  <- lines[is_hdr]
+  seqs <- toupper(lines[!is_hdr])
+  if (length(hdr) == 0 || length(hdr) != length(seqs)) return(NULL)
+  name  <- sub("^>", "", hdr)
+  count <- suppressWarnings(as.numeric(sub(".*_x", "", sub(" .*$", "", name))))
+  data.frame(seq = seqs, count = count, stringsAsFactors = FALSE)
+}
+
 fasta_files <- list.files(file.path(nfcore_dir, "mirtrace"),
                           pattern = "\\.fastp\\.fasta$", recursive = TRUE, full.names = TRUE)
+fasta_files <- fasta_files[grepl("qc_passed_reads\\.all\\.collapsed", fasta_files)]
+fasta_files <- sort(fasta_files)
 last_base_note <- "not checked (no mirtrace collapsed FASTA found)"
+end_tab <- NULL
 if (length(fasta_files) == 0) {
   warn("No mirtrace collapsed FASTA found; skipped the 3' adapter-leftover check.")
 } else {
-  lines <- readLines(fasta_files[1], warn = FALSE)
-  seqs  <- lines[!startsWith(lines, ">")]
-  seqs  <- seqs[nzchar(seqs)]
-  if (length(seqs) > 0) {
-    tab  <- sort(table(substr(seqs, nchar(seqs), nchar(seqs))), decreasing = TRUE)
-    frac <- as.numeric(tab[1]) / sum(tab)
-    last_base_note <- sprintf("%s in %.1f%% of reads (%s)", names(tab)[1], 100 * frac, basename(fasta_files[1]))
-    # 90% cutoff fixed; not an analysis parameter.
-    if (frac > 0.9) {
-      warn(sprintf("Last base is '%s' in %.1f%% of reads; likely adapter leftover.",
-                   names(tab)[1], 100 * frac))
+  end_rows <- list()
+  for (fa in fasta_files) {
+    s <- sub("\\.fastp\\.fasta$", "", basename(fa))
+    reads <- parse_collapsed(fa)
+    if (is.null(reads) || nrow(reads) == 0) next
+    lb <- tapply(reads$count, substr(reads$seq, nchar(reads$seq), nchar(reads$seq)), sum)
+    lb <- sort(lb, decreasing = TRUE)
+    total_count <- sum(lb)
+    end_rows[[s]] <- data.frame(
+      sample_id     = s,
+      last_base     = names(lb)[1],
+      pct_last_base = round(100 * as.numeric(lb[1]) / total_count, 2),
+      pct_ends_ggg  = round(100 * sum(reads$count[grepl("G{3,}$", reads$seq)]) / total_count, 2),
+      stringsAsFactors = FALSE
+    )
+    if (as.numeric(lb[1]) / total_count > 0.9) {
+      warn(sprintf("%s: last base is '%s' in %.1f%% of reads; likely adapter leftover.",
+                   s, names(lb)[1], 100 * as.numeric(lb[1]) / total_count))
     }
+  }
+  end_tab <- if (length(end_rows) > 0) do.call(rbind, end_rows) else NULL
+  if (!is.null(end_tab)) {
+    dom <- sort(table(end_tab$last_base), decreasing = TRUE)
+    last_base_note <- sprintf("most common last base '%s' (%d/%d samples); per-sample table below",
+                              names(dom)[1], as.integer(dom[1]), nrow(end_tab))
   }
 }
 
@@ -319,6 +347,13 @@ audit <- c(
   sprintf("- declared adapter: %s (expected %s)", as_str(declared_adapter), opt$expected_adapter),
   sprintf("- 3' end check: %s", last_base_note),
   "",
+  "## 3' end and poly-G",
+  if (is.null(end_tab)) "- not checked"
+  else c("| sample_id | last_base | pct_last_base | pct_ends_ggg |",
+         "| --- | --- | --- | --- |",
+         sprintf("| %s | %s | %s | %s |",
+                 end_tab$sample_id, end_tab$last_base, end_tab$pct_last_base, end_tab$pct_ends_ggg)),
+  "",
   "## miRBase references",
   sprintf("- mature: %s", as_str(mir_paths[["mature"]])),
   sprintf("- hairpin: %s", as_str(mir_paths[["hairpin"]])),
@@ -349,8 +384,16 @@ write.csv(meta, "samplesheet_validated.csv", row.names = FALSE, quote = FALSE, n
 write.csv(con,  "contrasts_validated.csv", row.names = FALSE, quote = FALSE, na = "")
 
 # Originals kept verbatim alongside the validated copies, for the record.
-file.copy(opt$samplesheet, "samplesheet.csv", overwrite = TRUE)
-file.copy(opt$contrasts,  "contrasts.csv",  overwrite = TRUE)
+# Nextflow stages these inputs under their basename, so the copy is a no-op
+# (and file.copy fails on identical from/to) when the arg already is that name.
+copy_original <- function(from, to) {
+  if (normalizePath(from, mustWork = TRUE) == normalizePath(to, mustWork = FALSE)) {
+    return(invisible(NULL))
+  }
+  file.copy(from, to, overwrite = TRUE)
+}
+copy_original(opt$samplesheet, "samplesheet.csv")
+copy_original(opt$contrasts,  "contrasts.csv")
 
 # ------------------------------------------------------------------------
 # run_info extras

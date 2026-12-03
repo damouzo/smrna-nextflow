@@ -96,7 +96,9 @@ main_design <- if (batch_usable) sprintf("~ %s + condition", batch_col) else "~ 
 message(sprintf("group '%s': main design %s", group, main_design))
 
 # ------------------------------------------------------------------------
-# DESeq2 helpers
+# DESeq2 helpers. build_dds/fit_dds return the method that was actually used
+# (ratio/poscounts, parametric/local/mean) plus the filter counts, so the fit
+# summary can record what happened per group and run.
 # ------------------------------------------------------------------------
 build_dds <- function(counts, sel, design_str) {
   sel <- sel[sel %in% colnames(counts)]
@@ -108,26 +110,63 @@ build_dds <- function(counts, sel, design_str) {
   mat <- counts[, sel, drop = FALSE]
   cpm <- sweep(mat, 2, pmax(colSums(mat), 1), "/") * 1e6
   min_samples <- min(table(col$condition))
-  keep <- rowSums(cpm >= opt$min_cpm) >= min_samples & rowSums(mat) >= opt$min_total_count
+  fail_cpm <- rowSums(cpm >= opt$min_cpm) < min_samples
+  fail_tot <- rowSums(mat) < opt$min_total_count
+  keep <- !fail_cpm & !fail_tot
+  sf_method <- "ratio"
   dds <- DESeqDataSetFromMatrix(mat[keep, , drop = FALSE], col, design = as.formula(design_str))
   dds <- tryCatch(estimateSizeFactors(dds, type = "ratio"),
                   error = function(e) {
                     message("size factors: ratio failed, using poscounts")
+                    sf_method <<- "poscounts"
                     estimateSizeFactors(dds, type = "poscounts")
                   })
-  dds
+  list(dds = dds, sf_method = sf_method,
+       n_genes_in = nrow(mat), n_fail_cpm = sum(fail_cpm),
+       n_fail_min_total = sum(fail_tot), n_fail_any = sum(!keep),
+       n_genes_after_filter = sum(keep))
 }
 
 fit_dds <- function(dds) {
-  tryCatch(DESeq(dds, fitType = "parametric", quiet = TRUE),
+  fit_type <- "parametric"
+  dds <- tryCatch(DESeq(dds, fitType = "parametric", quiet = TRUE),
            error = function(e) {
              message("fitType parametric failed, trying local")
+             fit_type <<- "local"
              tryCatch(DESeq(dds, fitType = "local", quiet = TRUE),
                       error = function(e2) {
                         message("fitType local failed, using mean")
+                        fit_type <<- "mean"
                         DESeq(dds, fitType = "mean", quiet = TRUE)
                       })
            })
+  list(dds = dds, fit_type = fit_type)
+}
+
+# One row of deseq2_fit_summary.tsv. build_info/fit_type/dds may be NULL for a
+# run that was skipped entirely (NA diagnostics).
+fit_row <- function(run_name, design, build_info = NULL, fit_type = NA_character_,
+                    dds = NULL, contrast_id = "", n_padj_NA = NA_integer_,
+                    n_cook_outlier = NA_integer_, n_tested = NA_integer_,
+                    sens_skipped_reason = "") {
+  sf_min <- sf_max <- NA_real_
+  if (!is.null(dds)) {
+    sf <- sizeFactors(dds)
+    sf_min <- min(sf); sf_max <- max(sf)
+  }
+  data.table(
+    group = group, run = run_name, contrast_id = contrast_id, design = design,
+    size_factors_method = if (is.null(build_info)) NA_character_ else build_info$sf_method,
+    fitType_used = fit_type,
+    n_genes_in = if (is.null(build_info)) NA_integer_ else build_info$n_genes_in,
+    n_fail_cpm = if (is.null(build_info)) NA_integer_ else build_info$n_fail_cpm,
+    n_fail_min_total = if (is.null(build_info)) NA_integer_ else build_info$n_fail_min_total,
+    n_fail_any = if (is.null(build_info)) NA_integer_ else build_info$n_fail_any,
+    n_genes_after_filter = if (is.null(build_info)) NA_integer_ else build_info$n_genes_after_filter,
+    size_factor_min = sf_min, size_factor_max = sf_max,
+    n_padj_NA = n_padj_NA, n_cook_outlier = n_cook_outlier, n_tested = n_tested,
+    sens_skipped_reason = sens_skipped_reason
+  )
 }
 
 de_table <- function(dds, contrast_id, reference, treatment) {
@@ -261,9 +300,13 @@ if (!identical(group, "all")) {
   }
 }
 
+fit_rows <- list()
+add_fit <- function(x) fit_rows[[length(fit_rows) + 1]] <<- x
+
 for (run_name in names(runs)) {
-  r <- runs[[run_name]]
-  dds <- build_dds(r$counts, r$samples, r$design)
+  r  <- runs[[run_name]]
+  bi <- build_dds(r$counts, r$samples, r$design)
+  dds <- bi$dds
 
   if (identical(run_name, "main")) {
     dir.create(file.path("raw/deseq2", group), recursive = TRUE, showWarnings = FALSE)
@@ -276,14 +319,15 @@ for (run_name in names(runs)) {
   # All group: exploration only, no DE
   if (identical(group, "all")) {
     if (identical(run_name, "main")) {
-      dds <- fit_dds(dds)
+      fi <- fit_dds(dds); dds <- fi$dds
       explore(dds, file.path("deliverables/qc", group))
       saveRDS(dds, file.path("raw/deseq2", group, "dds.rds"))
+      add_fit(fit_row(run_name, r$design, bi, fi$fit_type, dds))
     }
     next
   }
 
-  dds <- fit_dds(dds)
+  fi  <- fit_dds(dds); dds <- fi$dds
   if (identical(run_name, "main")) {
     saveRDS(dds, file.path("raw/deseq2", group, "dds.rds"))
     explore(dds, file.path("deliverables/qc", group))
@@ -293,10 +337,22 @@ for (run_name in names(runs)) {
     cid <- as.character(grp_con$contrast_id[i])
     ref <- as.character(grp_con$reference[i])
     trt <- as.character(grp_con$treatment[i])
-    if (sum(colData(dds)$condition == ref) < 2 || sum(colData(dds)$condition == trt) < 2) {
-      message(sprintf("%s / %s: fewer than 2 samples per level, skipped.", run_name, cid))
+    n_ref <- sum(colData(dds)$condition == ref)
+    n_trt <- sum(colData(dds)$condition == trt)
+    if (n_ref < 2 || n_trt < 2) {
+      lvl    <- if (n_ref < 2) ref else trt
+      n_lvl  <- if (n_ref < 2) n_ref else n_trt
+      reason <- sprintf("skipped: %d samples in level '%s'", n_lvl, lvl)
+      message(sprintf("%s / %s: %s", run_name, cid, reason))
+      add_fit(fit_row(run_name, r$design, bi, fi$fit_type, dds,
+                      contrast_id = cid, sens_skipped_reason = reason))
       next
     }
+    res <- results(dds, contrast = c("condition", trt, ref))
+    add_fit(fit_row(run_name, r$design, bi, fi$fit_type, dds, contrast_id = cid,
+                    n_padj_NA = sum(is.na(res$padj)),
+                    n_cook_outlier = sum(is.na(res$pvalue) & res$baseMean > 0),
+                    n_tested = sum(!is.na(res$pvalue))))
     dt <- de_table(dds, cid, ref, trt)
     if (identical(run_name, "main")) {
       write_de(dt, file.path("deliverables/de", cid))
@@ -316,6 +372,32 @@ for (run_name in names(runs)) {
     }
   }
 }
+
+# Runs omitted entirely for this group: record a row (per contrast) with the
+# reason, so a missing sensitivity is visible rather than absent.
+expected_runs <- c("main", "sens_mature", "sens_no_flagged", "sens_condition")
+if (identical(group, "all")) expected_runs <- "main"
+for (rn in setdiff(expected_runs, names(runs))) {
+  reason <- switch(rn,
+    sens_mature     = "skipped: count_source is mature",
+    sens_no_flagged = "skipped: no flagged samples in group",
+    sens_condition  = "skipped: batch not estimable (~ condition)",
+    "skipped")
+  if (nrow(grp_con) > 0) {
+    for (i in seq_len(nrow(grp_con))) {
+      add_fit(fit_row(rn, main_design, NULL, NA_character_, NULL,
+                      contrast_id = as.character(grp_con$contrast_id[i]),
+                      sens_skipped_reason = reason))
+    }
+  } else {
+    add_fit(fit_row(rn, main_design, NULL, NA_character_, NULL, sens_skipped_reason = reason))
+  }
+}
+
+fit_summary <- rbindlist(fit_rows, fill = TRUE)
+dir.create(file.path("raw/deseq2", group), recursive = TRUE, showWarnings = FALSE)
+fwrite(fit_summary, file.path("raw/deseq2", group, "fit_summary.tsv"),
+       sep = "\t", quote = FALSE, na = "")
 
 # Completion stamp for downstream ordering
 dir.create("raw/deseq2", recursive = TRUE, showWarnings = FALSE)

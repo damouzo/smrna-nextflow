@@ -19,6 +19,7 @@ process QC_COMPOSITION {
 
     input:
     path qc_table
+    path read_funnel_base
     path samplesheet
     path contrasts
     path qc_script
@@ -26,13 +27,18 @@ process QC_COMPOSITION {
     val  qc_max_trna_frac
     val  qc_max_rrna_frac
     val  qc_min_mirna_reads
+    val  qc_max_dominant_frac
     val  seed
 
     output:
     path 'deliverables/qc/qc_flags.tsv',              emit: qc_flags
     path 'deliverables/qc/flagged_samples.txt',       emit: flagged_samples
+    path 'deliverables/qc/read_funnel.tsv',           emit: read_funnel
+    path 'deliverables/qc/flag_condition_confounds.tsv', emit: flag_condition_confounds
     path 'deliverables/qc/plots/qc_overview.pdf',     emit: qc_overview_pdf
     path 'deliverables/qc/plots/qc_overview.png',     emit: qc_overview_png
+    path 'deliverables/qc/plots/mirna_frac_continuous.pdf', emit: mirna_frac_pdf
+    path 'deliverables/qc/plots/mirna_frac_continuous.png', emit: mirna_frac_png
     path 'deliverables/qc/composition_by_sample.tsv', emit: composition_by_sample
     path 'deliverables/qc/composition_delta.tsv',     emit: composition_delta
     path 'deliverables/qc/plots/composition_stacked_bar.pdf', emit: composition_stacked_bar_pdf
@@ -43,12 +49,14 @@ process QC_COMPOSITION {
     """
     Rscript ${qc_script} \\
         --qc_table ${qc_table} \\
+        --read_funnel ${read_funnel_base} \\
         --samplesheet ${samplesheet} \\
         --contrasts ${contrasts} \\
         --qc_min_mirna_frac ${qc_min_mirna_frac} \\
         --qc_max_trna_frac ${qc_max_trna_frac} \\
         --qc_max_rrna_frac ${qc_max_rrna_frac} \\
         --qc_min_mirna_reads ${qc_min_mirna_reads} \\
+        --qc_max_dominant_frac ${qc_max_dominant_frac} \\
         --seed ${seed}
     """
 }
@@ -120,6 +128,8 @@ process SUMMARIZE_DE {
     label 'process_single'
 
     publishDir "${params.outdir}", mode: 'copy', pattern: 'deliverables/de/**'
+    publishDir "${params.outdir}", mode: 'copy', pattern: 'deliverables/qc/plots/size_factor_vs_depth.*'
+    publishDir "${params.outdir}", mode: 'copy', pattern: 'run_info/deseq2_fit_summary.tsv'
 
     input:
     path sum_script
@@ -130,6 +140,9 @@ process SUMMARIZE_DE {
     output:
     path 'deliverables/de/de_summary.tsv',  emit: de_summary
     path 'deliverables/de/concordance.tsv', emit: concordance
+    path 'run_info/deseq2_fit_summary.tsv', emit: fit_summary
+    path 'deliverables/qc/plots/size_factor_vs_depth.pdf', emit: size_factor_pdf
+    path 'deliverables/qc/plots/size_factor_vs_depth.png', emit: size_factor_png
 
     script:
     """

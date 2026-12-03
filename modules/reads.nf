@@ -30,6 +30,7 @@ process BIOTYPE_FULL {
     val  min_overlap_frac
     val  biotype_priority
     val  de_classes
+    val  run_de
     val  min_cpm
     val  min_total_count
     val  alpha
@@ -60,6 +61,7 @@ process BIOTYPE_FULL {
         --min_overlap_frac ${min_overlap_frac} \\
         --biotype_priority "${biotype_priority}" \\
         --de_classes "${de_classes}" \\
+        --run_de ${run_de} \\
         --min_cpm ${min_cpm} \\
         --min_total_count ${min_total_count} \\
         --alpha ${alpha} \\

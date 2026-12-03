@@ -75,11 +75,16 @@ signed_set <- function(cid, file) {
 
 combined_sets <- list(); combined_dirs <- list()
 lfc1_sets     <- list(); lfc1_dirs     <- list()
+tested_sets   <- list()
 for (cid in cids) {
   sig  <- signed_set(cid, "de_significant.tsv")
   lfc1 <- signed_set(cid, "de_significant_lfc1.tsv")
   combined_sets[[cid]] <- sig$set;  combined_dirs[[cid]] <- sig$dir
   lfc1_sets[[cid]]     <- lfc1$set; lfc1_dirs[[cid]]     <- lfc1$dir
+  # de_master membership: a miRNA absent here was not tested in this contrast,
+  # which the tables mark 'NA' (distinct from '' = tested but not significant).
+  dm <- read_de(cid, "de_master.tsv")
+  tested_sets[[cid]] <- if (is.null(dm)) character(0) else as.character(dm$mirna)
 }
 
 split_dir <- function(set, dirs, want) {
@@ -165,7 +170,7 @@ make_upset <- function(sets, title, colour) {
 # ------------------------------------------------------------------------
 # Membership tables
 # ------------------------------------------------------------------------
-write_table <- function(path, sets, dirs, mark = "1") {
+write_table <- function(path, sets, dirs, mark = "1", tested = NULL) {
   keys <- sort(unique(unlist(sets, use.names = FALSE)))
   df <- data.frame(mirna = keys, stringsAsFactors = FALSE)
   for (cid in names(sets)) {
@@ -177,13 +182,18 @@ write_table <- function(path, sets, dirs, mark = "1") {
         ifelse(!is.na(d[keys[present]]) & d[keys[present]] == "-", "-", "+")
       } else mark
     }
+    if (!is.null(tested) && !is.null(tested[[cid]])) {
+      not_tested <- !(keys %in% tested[[cid]])
+      cell[not_tested] <- "NA"
+    }
     df[[cid]] <- cell
   }
   cellmat <- as.matrix(df[, names(sets), drop = FALSE])
-  df$n_contrasts     <- rowSums(cellmat != "")
+  sig_cell      <- cellmat != "" & cellmat != "NA"
+  df$n_contrasts     <- rowSums(sig_cell)
   df$n_contrasts_pos <- rowSums(cellmat == "+")
   df$n_contrasts_neg <- rowSums(cellmat == "-")
-  df$contrasts <- apply(cellmat, 1, function(r) paste(names(sets)[r != ""], collapse = ","))
+  df$contrasts <- apply(cellmat, 1, function(r) paste(names(sets)[r != "" & r != "NA"], collapse = ","))
   df <- df[order(-df$n_contrasts, df$mirna), , drop = FALSE]
   write.table(df, path, sep = "\t", quote = FALSE, row.names = FALSE, na = "")
 }
@@ -205,7 +215,7 @@ for (vname in names(views)) {
   v <- views[[vname]]
   title <- sprintf("DE miRNAs across contrasts - %s\n%s", vname, v$sub)
   write_table(file.path(out_dir, "tables", sprintf("contrast_count_%s.tsv", vname)),
-              v$sets, v$dirs, v$mark)
+              v$sets, v$dirs, v$mark, tested = tested_sets)
   save_plot(make_venn(v$sets, title, v$colour),
             file.path(out_dir, "plots", "venn", vname))
   save_plot(make_upset(v$sets, title, v$colour),

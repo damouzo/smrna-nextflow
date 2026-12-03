@@ -48,7 +48,9 @@ treated_vs_control,condition,control,treated,groupA
 | `batch_col` | `batch` | samplesheet column with the batch; used per group when it has >= 2 levels |
 | `count_source` | `mirtop` | `mirtop` or `mature` |
 | `alpha`, `lfc_flag` | 0.05, 1 | FDR and `sig_lfc1` log2FC threshold |
+| `qc_max_dominant_frac` | 0.10 | `DOMINANT_SEQ` annotation: top `unknown` sequence fraction of passed reads |
 | `run_biotype`, `run_isomir`, `run_functional` | false | enable optional modules |
+| `biotype_run_de` | true | per-class DE in the biotype module; false = composition only |
 | `probe_file`, `probe_mismatches`, `probe_min_len` | null, 0, 18 | M9: probe sequences to count in the collapsed FASTA |
 | `probe_top_unknown_n` | 0 | M9: also dump the top N `unknown` sequences per sample |
 
@@ -90,7 +92,8 @@ results/
 ├── deliverables/
 │   ├── README.md      what to open and the column dictionary
 │   ├── counts/        miRNA count matrices
-│   ├── qc/            QC table, flags, composition (+ plots/), per-group PCA
+│   ├── qc/            QC table, flags, read funnel, top unknown sequences,
+│   │                  composition (+ plots/), per-group PCA
 │   ├── de/            DESeq2 per contrast: de_master.tsv, de_significant.tsv,
 │   │                  de_significant_lfc1.tsv (+ plots/), and
 │   │                  contrast_comparison/ (Venn/UpSet + membership tables)
@@ -104,7 +107,8 @@ results/
 │   ├── deseq2/        dds.rds, size_factors, filtered_counts, sensitivity runs
 │   └── biotype/       alignment_stats, feature_counts
 └── run_info/          audit.md, validated samplesheet, sample_index, design_check/,
-                       params_used, thresholds_used, software_versions, run_manifest, qa_report
+                       params_used, thresholds_used, software_versions, run_manifest,
+                       qa_report, deseq2_fit_summary
     └── pipeline_info/ params.json, execution_report.html, execution_trace.txt
 ```
 
