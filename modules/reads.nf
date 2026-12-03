@@ -7,7 +7,7 @@
 process BIOTYPE_FULL {
 
     tag "biotype composition"
-    label 'process_high'
+    label 'process_medium'
 
     publishDir "${params.outdir}", mode: 'copy', pattern: 'deliverables/biotype/**'
     publishDir "${params.outdir}", mode: 'copy', pattern: 'raw/biotype/**'
@@ -19,6 +19,7 @@ process BIOTYPE_FULL {
     path nfcore_dir
     path samplesheet
     path contrasts
+    path qc_table
     path gtf
     path ncrna_bed
     path genome_fasta
@@ -55,6 +56,7 @@ process BIOTYPE_FULL {
         --ncrna_bed ${ncrna_bed} \\
         --samplesheet ${samplesheet} \\
         --contrasts ${contrasts} \\
+        --qc_table ${qc_table} \\
         --trim3p ${trim3p} \\
         --bowtie_mismatches ${bowtie_mismatches} \\
         --bowtie_max_hits ${bowtie_max_hits} \\

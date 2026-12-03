@@ -17,6 +17,7 @@ include { SUMMARIZE_DE } from './modules/analysis.nf'
 include { CONTRAST_COMPARISON } from './modules/analysis.nf'
 include { REPORT } from './modules/extras.nf'
 include { ISOMIR_PROFILE } from './modules/extras.nf'
+include { FUNCTIONAL } from './modules/extras.nf'
 include { BIOTYPE_FULL } from './modules/reads.nf'
 include { READ_PROBES } from './modules/probes.nf'
 
@@ -173,6 +174,7 @@ workflow {
             ch_nfcore_dir,
             VALIDATE_INPUTS.out.samplesheet,
             VALIDATE_INPUTS.out.contrasts,
+            BUILD_COUNTS.out.qc_table,
             file(params.gtf),
             file(params.ncrna_bed),
             file(params.genome_fasta),
@@ -213,7 +215,26 @@ workflow {
     }
 
     // ---- Functional enrichment (phase 3, bin/functional.R) ---------------
-    // ...
+    // Reads the published de_master tables and a miRTarBase MTI file; a hard
+    // stop without the file avoids silently skipping the requested module.
+    if (params.run_functional) {
+        if (!params.mirtarbase_file) {
+            error("run_functional is true but params.mirtarbase_file is not set.\n" +
+                  "  Where: params.mirtarbase_file\n" +
+                  "  Fix:   download the miRTarBase MTI file and set the path in params.yaml")
+        }
+        FUNCTIONAL(
+            DESEQ2_GROUP.out.done.collect(),
+            file("${projectDir}/bin/functional.R"),
+            params.outdir,
+            params.species,
+            file(params.mirtarbase_file),
+            params.min_sig_mirnas,
+            params.alpha,
+            params.lfc_flag,
+            params.seed
+        )
+    }
 
     // ---- Read probes (bin/read_probe.R) ----------------------------------
     // Counts reads derived from given probe sequences (shRNA constructs, etc.)
@@ -240,6 +261,7 @@ workflow {
     ch_report_gate = ch_report_gate.mix(CONTRAST_COMPARISON.out.comparison.collect())
     if (params.run_biotype) ch_report_gate = ch_report_gate.mix(BIOTYPE_FULL.out.deliverables.collect())
     if (params.run_isomir)  ch_report_gate = ch_report_gate.mix(ISOMIR_PROFILE.out.deliverables.collect())
+    if (params.run_functional) ch_report_gate = ch_report_gate.mix(FUNCTIONAL.out.deliverables.collect())
     if (params.probe_file || params.probe_top_unknown_n > 0) ch_report_gate = ch_report_gate.mix(READ_PROBES.out.deliverables.collect())
     REPORT(
         file("${projectDir}/bin/report.Rmd"),

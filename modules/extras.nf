@@ -33,6 +33,49 @@ process REPORT {
 }
 
 /*
+ * miRNA target enrichment (functional.R, phase 3, run_functional).
+ * Validated miRTarBase targets and GO BP over-representation per contrast and
+ * direction. Reads the published de_master tables from the outdir.
+ */
+
+process FUNCTIONAL {
+
+    tag "functional enrichment"
+    label 'process_medium'
+
+    publishDir "${params.outdir}", mode: 'copy', pattern: 'deliverables/functional/**'
+
+    when:
+    params.run_functional
+
+    input:
+    val  done
+    path functional_script
+    val  outdir
+    val  species
+    path mirtarbase_file
+    val  min_sig_mirnas
+    val  alpha
+    val  lfc_flag
+    val  seed
+
+    output:
+    path 'deliverables/functional/**', emit: deliverables, arity: '0..*'
+
+    script:
+    """
+    Rscript ${functional_script} \\
+        --outdir ${outdir} \\
+        --mirtarbase_file ${mirtarbase_file} \\
+        --species ${species} \\
+        --min_sig_mirnas ${min_sig_mirnas} \\
+        --alpha ${alpha} \\
+        --lfc_flag ${lfc_flag} \\
+        --seed ${seed}
+    """
+}
+
+/*
  * isomiR profile (isomir_profile.R, phase 3, run_isomir).
  * Requires reads with a clean 3' end.
  */

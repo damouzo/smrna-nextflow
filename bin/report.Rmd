@@ -49,8 +49,11 @@ show_dt <- function(df, caption = NULL) {
     cat("_(no data)_\n\n")
     return(invisible(NULL))
   }
-  print(datatable(df, rownames = FALSE, caption = caption,
-                  options = list(pageLength = 15, scrollX = TRUE, autoWidth = TRUE)))
+  # print() on a widget inside a function does not emit HTML in knitr; route it
+  # through knit_print so the DataTable is embedded in the report.
+  cat(as.character(knitr::knit_print(datatable(
+    df, rownames = FALSE, caption = caption,
+    options = list(pageLength = 15, scrollX = TRUE, autoWidth = TRUE)))))
   invisible(NULL)
 }
 
@@ -146,10 +149,42 @@ img(ddir("qc", "plots", "qc_overview.png"))
 
 ```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
 cat("\n# Composition\n\n")
-cat("Read composition by RNA class from mirTrace. Full biotype annotation (snoRNA, snRNA, ...) is a later phase.\n\n")
+cat("Read composition by RNA class from mirTrace (miRNA and the mirTrace classes). Full biotype annotation (snoRNA, snRNA, tRNA, ...) is in the **Biotype** section when `run_biotype` is set.\n\n")
 show_dt(read_tsv(ddir("qc", "composition_by_sample.tsv")), "Composition per sample")
 show_dt(read_tsv(ddir("qc", "composition_delta.tsv")), "Per-contrast composition delta")
 img(ddir("qc", "plots", "composition_stacked_bar.png"))
+```
+
+```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
+bio_dir <- ddir("biotype")
+cat("\n# Biotype\n\n")
+if (!dir.exists(bio_dir)) {
+  cat("_(biotype module not run)_\n\n")
+} else {
+  cat("Full RNA-class assignment of the collapsed reads: genome alignment with bowtie1 followed by intersection with the RNAcentral ncRNA coordinates and Ensembl genes. Each read goes to the highest-priority overlapped class; `mapped_unannotated` (aligned, outside the annotated classes) and `unmapped` are explicit. Percentages are relative to each sample's total reads.\n\n")
+  show_dt(read_tsv(file.path(bio_dir, "biotype_composition.tsv")), "Biotype composition per sample (percent)")
+  show_dt(read_tsv(file.path(bio_dir, "composition_delta.tsv")), "Per-contrast biotype delta (percentage points)")
+  show_dt(read_tsv(file.path(bio_dir, "biotype_comparison.tsv")), "Biotype vs phase 1 (miRNA vs mirtop; tRNA/rRNA vs mirTrace). Counts and % of the mirTrace-passed total")
+  cat("\n## Stacked composition\n\n")
+  img(file.path(bio_dir, "composition_stacked_bar.png"))
+
+  de_dir <- file.path(bio_dir, "de")
+  if (dir.exists(de_dir)) {
+    parts <- list()
+    for (f in list.files(de_dir, pattern = "de_significant\\.tsv$", recursive = TRUE, full.names = TRUE)) {
+      d <- read_tsv(f)
+      if (is.null(d) || nrow(d) == 0) next
+      d[, `:=`(class = basename(dirname(dirname(f))), contrast_id = basename(dirname(f)))]
+      parts[[length(parts) + 1]] <- d
+    }
+    if (length(parts) > 0) {
+      cat("\n## Per-class DE\n\n")
+      show_dt(rbindlist(parts, fill = TRUE), "Significant features per class and contrast (padj < alpha)")
+    } else {
+      cat("_(no per-class significant features)_\n\n")
+    }
+  }
+}
 ```
 
 ```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
@@ -253,10 +288,19 @@ show_dt(read_tsv(rdir("params_used.tsv")), "Parameters used")
 show_dt(read_tsv(rdir("thresholds_used.tsv")), "Thresholds used")
 show_dt(read_tsv(rdir("software_versions.tsv")), "Software versions")
 
+if (dir.exists(ddir("biotype"))) {
+  pu <- read_tsv(rdir("params_used.tsv"))
+  if (!is.null(pu) && "biotype_priority" %in% pu$parameter) {
+    prio <- as.character(pu$value[pu$parameter == "biotype_priority"][1])
+    cat("\n**Biotype annotation.** Reads are aligned with bowtie1 (`bowtie_mismatches` mismatches, up to `bowtie_max_hits` alignments) and intersected with the annotation (bedtools, same strand, overlap >= `min_overlap_frac`). The annotation is deduplicated and **merged within each class**, so a read overlaps at most one interval per class; each read is assigned to the highest-priority class it overlaps, in this order: ",
+        prio, ". `mapped_unannotated` (aligned, no annotated feature), `multimap_gt_max` and `unmapped` are reported separately.\n")
+  }
+}
+
 cat("\n# Limitations\n\n")
 cat("- DE is DESeq2 on miRNA counts (`count_source`); the design is chosen per group (`~ batch + condition` when the batch is estimable, else `~ condition`).\n")
 cat("- `sens_condition` (cell-line groups with a usable batch) is the contrast without the batch term, for comparison.\n")
-cat("- Composition is mirTrace RNA classes; full biotype annotation is a later phase.\n")
+cat("- Composition is mirTrace RNA classes; full biotype annotation (genome alignment) is in the Biotype section when `run_biotype` is set.\n")
 cat("- Samples are flagged per QC but never dropped from `main`.\n")
 ```
 

@@ -18,6 +18,7 @@ option_list <- list(
   make_option("--ncrna_bed", type = "character", help = "RNAcentral BED12 [required]"),
   make_option("--samplesheet", type = "character", help = "samplesheet_validated.csv [required]"),
   make_option("--contrasts", type = "character", help = "contrasts_validated.csv [required]"),
+  make_option("--qc_table", type = "character", help = "qc_table.tsv from phase 1 [required]"),
   make_option("--trim3p", type = "integer", help = "nt trimmed from 3' end [required]"),
   make_option("--bowtie_mismatches", type = "integer", help = "bowtie -v [required]"),
   make_option("--bowtie_max_hits", type = "integer", help = "max alignments kept [required]"),
@@ -37,7 +38,7 @@ option_list <- list(
 opt <- parse_args(OptionParser(option_list = option_list,
                                description = "Full biotype composition."))
 
-req <- c("nfcore_dir", "gtf", "ncrna_bed", "samplesheet", "contrasts", "trim3p",
+req <- c("nfcore_dir", "gtf", "ncrna_bed", "samplesheet", "contrasts", "qc_table", "trim3p",
          "bowtie_mismatches", "bowtie_max_hits", "min_overlap_frac", "biotype_priority",
          "de_classes", "min_cpm", "min_total_count", "alpha", "lfc_flag",
          "shrink_type", "threads", "seed")
@@ -45,7 +46,7 @@ for (a in req) if (is.null(opt[[a]])) stop(sprintf("Missing required argument --
 if (is.null(opt$bowtie_index) && is.null(opt$genome_fasta)) {
   stop("Provide --bowtie_index or --genome_fasta.", call. = FALSE)
 }
-for (p in c(opt$gtf, opt$ncrna_bed, opt$samplesheet, opt$contrasts)) {
+for (p in c(opt$gtf, opt$ncrna_bed, opt$samplesheet, opt$contrasts, opt$qc_table)) {
   if (!file.exists(p)) stop(sprintf("File not found: %s", p), call. = FALSE)
 }
 set.seed(opt$seed)
@@ -72,9 +73,17 @@ build_annotation <- function(path) {
   bed[, chr := harmonize_chr(chr)]
   bed[, `:=`(score = ".")]
 
-  gtf <- fread(opt$gtf, header = FALSE, sep = "\t", quote = "", skip = "##")
-  setnames(gtf, c("chr", "src", "feature", "start", "end", "score", "strand", "frame", "attr"))
-  gtf <- gtf[feature == "gene"]
+  # Ensembl GTF headers start with '#!' (not '##'), so fread's skip search does
+  # not apply. Only 'gene' rows are needed (~70k of 7.7M), so stream them out
+  # with awk instead of loading the whole 3 GB file; fread then reads a small table.
+  gtf_cmd <- if (grepl("\\.gz$", opt$gtf)) {
+    sprintf("zcat %s | awk -F'\\t' '$3==\"gene\"'", shQuote(opt$gtf))
+  } else {
+    sprintf("awk -F'\\t' '$3==\"gene\"' %s", shQuote(opt$gtf))
+  }
+  gtf <- fread(cmd = gtf_cmd, header = FALSE, sep = "\t", quote = "",
+               select = c(1, 4, 5, 7, 9))
+  setnames(gtf, c("chr", "start", "end", "strand", "attr"))
   gtf[, class := sub('.*gene_biotype "([^"]+)".*', "\\1", attr)]
   gtf <- gtf[class %in% c("protein_coding", "lncRNA")]
   gtf[, feature_id := sub('.*gene_id "([^"]+)".*', "\\1", attr)]
@@ -88,10 +97,34 @@ build_annotation <- function(path) {
   ann[, end := as.integer(end)]
   ann
 }
+
+# Collapse overlapping intervals within each class: RNAcentral carries many
+# redundant entries per locus (rRNA: 53.7k entries -> ~580 loci), and a -wo
+# intersect on the raw annotation grows to tens of GB. After merging, an
+# alignment overlaps at most one interval per class. The representative
+# feature_id is the first distinct id in each merged block.
+merge_annotation <- function(ann) {
+  out <- list()
+  for (cl in unique(ann$class)) {
+    sub <- ann[class == cl, .(chr, start, end, feature_id, score, strand)]
+    f <- tempfile(pattern = "ann_", fileext = ".bed")
+    fwrite(sub, f, sep = "\t", col.names = FALSE, quote = FALSE)
+    cmd <- sprintf("bedtools sort -i %s | bedtools merge -s -d 0 -c 4,6 -o distinct,distinct 2>/dev/null",
+                   shQuote(f))
+    m <- fread(cmd = cmd, header = FALSE, sep = "\t")
+    unlink(f)
+    if (nrow(m) == 0) next
+    setnames(m, c("chr", "start", "end", "ids", "strand"))
+    m[, `:=`(feature_id = sub(",.*$", "", ids), score = ".", class = cl)]
+    out[[cl]] <- m[, .(chr, start, end, feature_id, score, strand, class)]
+  }
+  rbindlist(out)
+}
+
 ann <- build_annotation(opt$ncrna_bed)
-ann[, prio := match(class, priority)]
-fwrite(ann[, .(chr, start, end, feature_id, score, strand, class)], "annotation.bed",
-       sep = "\t", col.names = FALSE, quote = FALSE)
+ann <- unique(ann, by = c("chr", "start", "end", "strand", "class"))
+ann <- merge_annotation(ann)
+fwrite(ann, "annotation.bed", sep = "\t", col.names = FALSE, quote = FALSE)
 message(sprintf("annotation: %d features, %d classes", nrow(ann), uniqueN(ann$class)))
 
 # ------------------------------------------------------------------------
@@ -102,10 +135,16 @@ if (is.null(index_prefix) || !file.exists(paste0(index_prefix, ".1.ebwt"))) {
   index_prefix <- file.path(getwd(), "bowtie_index")
   fa <- opt$genome_fasta
   if (grepl("\\.gz$", fa)) {
-    system2("bash", c("-c", sprintf("zcat '%s' | bowtie-build -f - '%s' >/dev/null 2>bowtie-build.log", fa, index_prefix)), stdout = TRUE)
+    # bowtie-build cannot read gzip, stdin or a process-substitution pipe (it
+    # seeks the input); decode to a real temp file, build, then drop it.
+    tmpfa <- tempfile("genome_", tmpdir = getwd(), fileext = ".fa")
+    system2("bash", c("-c", shQuote(sprintf("zcat %s > %s", shQuote(fa), shQuote(tmpfa)))))
+    system2("bowtie-build", c("-f", shQuote(tmpfa), shQuote(index_prefix)),
+            stdout = "bowtie-build.out", stderr = "bowtie-build.log")
+    unlink(tmpfa)
   } else {
-    system2("bowtie-build", c("-f", shQuote(fa), index_prefix),
-            stdout = TRUE, stderr = "bowtie-build.log")
+    system2("bowtie-build", c("-f", shQuote(fa), shQuote(index_prefix)),
+            stdout = "bowtie-build.out", stderr = "bowtie-build.log")
   }
   if (!file.exists(paste0(index_prefix, ".1.ebwt"))) stop("bowtie-build failed; see bowtie-build.log", call. = FALSE)
 }
@@ -131,12 +170,17 @@ assign_sample <- function(sample) {
 
   sam_file <- paste0(sample, ".sam")
   system2("bowtie",
-          c("-S", "-f", "-v", opt$bowtie_mismatches, "-k", opt$bowtie_max_hits + 1,
+          c("-S", "--sam-nohead", "-f", "-v", opt$bowtie_mismatches,
+            "-k", opt$bowtie_max_hits + 1,
             "--best", "--strata", "-3", opt$trim3p, "-p", opt$threads,
             shQuote(index_prefix), shQuote(fa)),
           stdout = sam_file, stderr = paste0(sample, ".bowtie.log"))
 
-  sam <- fread(sam_file, header = FALSE, skip = "@", select = 1:11)
+  # No header lines (--sam-nohead). bowtie1 appends optional SAM tags (XA, MD,
+  # NM, XM) and unmapped reads have none, so read exactly the 11 core columns
+  # with cut instead of letting fread guess an inconsistent field count.
+  sam <- fread(cmd = sprintf("cut -f1-11 %s", shQuote(sam_file)),
+               header = FALSE, sep = "\t")
   if (nrow(sam) == 0) {
     return(list(counts = data.table(class = "unmapped", count = total_reads),
                 features = data.table(), stats = data.table(
@@ -175,18 +219,22 @@ assign_sample <- function(sample) {
               "-a", shQuote(reads_bed), "-b", "annotation.bed"),
             stdout = inter_file, stderr = paste0(sample, ".bedtools.log"))
 
-    hits <- fread(inter_file, header = FALSE)
+    # A (6) + B (7) + -wo overlap (1) = 14 columns; keep only what we need.
+    # B's class (col 13) is already here, so no merge with the annotation.
+    hits <- fread(inter_file, header = FALSE, sep = "\t",
+                  select = c(1, 2, 3, 4, 6, 10, 13),
+                  col.names = c("r_chr", "r_start", "r_end", "r_name", "r_strand",
+                                "a_feature", "a_class"))
     if (nrow(hits) > 0) {
-      setnames(hits, c("r_chr", "r_start", "r_end", "r_name", "r_score", "r_strand",
-                       "a_chr", "a_start", "a_end", "a_feature", "a_score", "a_strand", "a_class"))
-      hits <- merge(hits, ann[, .(feature_id, class, prio)], by.x = "a_feature", by.y = "feature_id")
+      hits[, prio := match(a_class, priority)]
       setorder(hits, r_chr, r_start, r_end, r_name, prio, a_feature)
       best <- hits[, .SD[1L], by = .(r_chr, r_start, r_end, r_name, r_strand)]
       best <- merge(best, assignable[, .(qname, count, n_align)], by.x = "r_name", by.y = "qname")
       best[, w := count / n_align]
 
-      class_counts <- best[, .(count = sum(w)), by = .(class)]
-      feature_dt <- best[class %in% de_classes, .(count = sum(w)), by = .(feature = a_feature, class)]
+      class_counts <- best[, .(count = sum(w)), by = .(class = a_class)]
+      feature_dt <- best[a_class %in% de_classes,
+                         .(count = sum(w)), by = .(feature = a_feature, class = a_class)]
       annotated_w <- sum(best$w)
       mapped_unannotated <- sum(assignable$count) - annotated_w
     } else {
@@ -263,6 +311,48 @@ comp_delta <- if (length(delta_rows) > 0) rbindlist(delta_rows) else
              mean_trt = numeric(), delta_pp = numeric())
 
 # ------------------------------------------------------------------------
+# comparison vs phase-1 estimates (per sample)
+# ------------------------------------------------------------------------
+# M6 vs mirtop for miRNA, and M6 vs mirTrace for tRNA/rRNA. All percentages use
+# the mirTrace-passed total (the same read universe M6 counts).
+rnatype_counts <- function(s) {
+  p <- file.path(opt$nfcore_dir, "mirtrace", s, "mirtrace-stats-rnatype.tsv")
+  if (!file.exists(p)) stop(sprintf("Missing mirTrace rnatype file: %s", p), call. = FALSE)
+  rt <- fread(p)
+  setnames(rt, names(rt), c("RNA_TYPE", "value"))
+  v <- setNames(as.numeric(rt$value), rt$RNA_TYPE)
+  data.table(sample_id = s, mirtrace_total = sum(v),
+             mirtrace_miRNA = if ("miRNA" %in% names(v)) v[["miRNA"]] else 0,
+             mirtrace_tRNA  = if ("tRNA"  %in% names(v)) v[["tRNA"]]  else 0,
+             mirtrace_rRNA  = if ("rRNA"  %in% names(v)) v[["rRNA"]]  else 0)
+}
+mtr <- rbindlist(lapply(samples, rnatype_counts))
+m6_row <- function(cl) {
+  if (cl %in% counts_wide$class) as.numeric(counts_wide[class == cl, ..samples][1]) else rep(0, length(samples))
+}
+cmp <- data.table(sample_id = samples,
+                  m6_total = colSums(as.matrix(counts_wide[, ..samples])),
+                  m6_miRNA = m6_row("miRNA"), m6_tRNA = m6_row("tRNA"), m6_rRNA = m6_row("rRNA"))
+cmp <- merge(mtr, cmp, by = "sample_id")
+qc_tab <- fread(opt$qc_table)
+cmp <- merge(cmp, qc_tab[, .(sample_id, mirtop_miRNA = mirna_reads_mirtop)],
+             by = "sample_id", all.x = TRUE)
+cmp[, `:=`(
+  m6_miRNA_pct      = 100 * m6_miRNA / mirtrace_total,
+  mirtop_miRNA_pct  = 100 * mirtop_miRNA / mirtrace_total,
+  m6_tRNA_pct       = 100 * m6_tRNA / mirtrace_total,
+  mirtrace_tRNA_pct = 100 * mirtrace_tRNA / mirtrace_total,
+  m6_rRNA_pct       = 100 * m6_rRNA / mirtrace_total,
+  mirtrace_rRNA_pct = 100 * mirtrace_rRNA / mirtrace_total
+)]
+cmp <- merge(data.table(sample_id = samples, condition = as.character(meta$condition),
+                        norm_group = as.character(meta$norm_group)), cmp, by = "sample_id")
+setcolorder(cmp, c("sample_id", "condition", "norm_group", "mirtrace_total", "m6_total",
+                   "m6_miRNA", "mirtop_miRNA", "m6_miRNA_pct", "mirtop_miRNA_pct",
+                   "m6_tRNA", "mirtrace_tRNA", "m6_tRNA_pct", "mirtrace_tRNA_pct",
+                   "m6_rRNA", "mirtrace_rRNA", "m6_rRNA_pct", "mirtrace_rRNA_pct"))
+
+# ------------------------------------------------------------------------
 # feature-level DE per de_class
 # ------------------------------------------------------------------------
 feat_long <- if (length(all_features) > 0) rbindlist(all_features, fill = TRUE) else data.table()
@@ -272,7 +362,10 @@ run_de_class <- function(cl) {
   if (nrow(f) == 0) return(invisible(NULL))
   mat <- dcast(f, feature ~ sample, value.var = "count", fill = 0)
   feats <- mat$feature
-  m <- as.matrix(mat[, -1, with = FALSE]); rownames(m) <- feats
+  # Sequences with N locations contribute n/N per feature, so the matrix is
+  # fractional; DESeq2 requires integer-valued counts. Round once here (as M1
+  # does for the 1/k miRNA split); this matrix is local to the DE.
+  m <- round(as.matrix(mat[, -1, with = FALSE])); rownames(m) <- feats
   for (cid in unique(con$contrast_id)) {
     cr <- con[contrast_id == cid]
     grp <- as.character(cr$norm_group)
@@ -315,6 +408,7 @@ dir.create("raw/biotype/feature_counts", recursive = TRUE, showWarnings = FALSE)
 fwrite(counts_wide, "deliverables/biotype/biotype_counts.tsv", sep = "\t", quote = FALSE)
 fwrite(comp_wide,  "deliverables/biotype/biotype_composition.tsv", sep = "\t", quote = FALSE, na = "")
 fwrite(comp_delta, "deliverables/biotype/composition_delta.tsv", sep = "\t", quote = FALSE, na = "")
+fwrite(cmp,        "deliverables/biotype/biotype_comparison.tsv", sep = "\t", quote = FALSE, na = "")
 fwrite(rbindlist(all_stats, fill = TRUE), "raw/biotype/alignment_stats.tsv", sep = "\t", quote = FALSE)
 
 if (nrow(feat_long) > 0) {

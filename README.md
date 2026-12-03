@@ -51,6 +51,8 @@ treated_vs_control,condition,control,treated,groupA
 | `qc_max_dominant_frac` | 0.10 | `DOMINANT_SEQ` annotation: top `unknown` sequence fraction of passed reads |
 | `run_biotype`, `run_isomir`, `run_functional` | false | enable optional modules |
 | `biotype_run_de` | true | per-class DE in the biotype module; false = composition only |
+| `isomir_min_reads` | 500 | isomiR module: min weighted reads per miRNA/sample to profile it |
+| `min_sig_mirnas` | 5 | functional module: min significant miRNAs per direction to run GO enrichment |
 | `probe_file`, `probe_mismatches`, `probe_min_len` | null, 0, 18 | M9: probe sequences to count in the collapsed FASTA |
 | `probe_top_unknown_n` | 0 | M9: also dump the top N `unknown` sequences per sample |
 
@@ -69,11 +71,18 @@ gunzip homo_sapiens.GRCh38.bed.gz
 wget https://ftp.ensembl.org/pub/release-115/fasta/homo_sapiens/dna/Homo_sapiens.GRCh38.dna_sm.primary_assembly.fa.gz
 wget https://ftp.ensembl.org/pub/release-115/gtf/homo_sapiens/Homo_sapiens.GRCh38.115.gtf.gz
 
-# bowtie_index (run_biotype, optional): built from genome_fasta if left empty
+# bowtie_index (run_biotype): if the nf-core/smrnaseq run published an index,
+# reuse it — set bowtie_index to
+# results/bowtie_index/genome/bowtie/<genome>.fa (Bowtie1, .1.ebwt files) and
+# nothing is rebuilt. Otherwise build a Bowtie1 index once from genome_fasta:
 bowtie-build --threads 8 <(zcat Homo_sapiens.GRCh38.dna_sm.primary_assembly.fa.gz) GRCh38
-```
 
-`mirtarbase_file` (`run_functional`): download the Homo sapiens MTI file from <https://mirtarbase.cuhk.edu.cn/miRTarBase/downloads/>.
+# mirtarbase_file (run_functional): miRTarBase 2025 MTI (Release 11.0), all species (~1.7 GB).
+# The module filters to `species` and keeps functional MTIs. Pin the release in the path (D10).
+# Portal: https://awi.cuhk.edu.cn/miRTarBase/downloads/ (the old mirtarbase.cuhk.edu.cn URL is
+# retired; the server rate-limits per IP, so a browser download may be needed).
+wget https://awi.cuhk.edu.cn/miRTarBase/downloads/files/11.0/miRTarBase_MTI.csv
+```
 
 ## Upstream note
 
@@ -98,9 +107,11 @@ results/
 │   │                  de_significant_lfc1.tsv (+ plots/), and
 │   │                  contrast_comparison/ (Venn/UpSet + membership tables)
 │   ├── probes/        optional (M9): probe_summary.tsv, probe_hits.tsv, top_unknown_by_sample.tsv
-│   ├── biotype/       optional (phase 2)
-│   ├── isomir/        optional (phase 3)
-│   ├── functional/    optional (phase 3)
+│   ├── biotype/       optional (run_biotype): biotype_*.tsv, composition_*, de/<class>/<contrast>/
+│   ├── isomir/        optional (run_isomir): isomir_profile_by_sample.tsv, isomir_counts.tsv,
+│   │                  isomir_summary.tsv, de_isomir/<contrast>/, delta_5p_shift_*.tsv, figures
+│   ├── functional/    optional (run_functional): targets.tsv, functional_summary.tsv,
+│   │                  unmatched_mirnas.tsv, <contrast>/{targets,ora_up,ora_down}.tsv, ora_top_terms.*
 │   └── reports/       smrna_report.html, one <contrast_id>.html per contrast
 ├── raw/               native dumps for internal audit
 │   ├── counts/        counts_mature.tsv, isomir_filtered.tsv.gz

@@ -27,7 +27,22 @@ venn_max: 4
 # Optional phases.
 run_biotype:    false   # phase 2: full biotype composition
 run_isomir:     false   # phase 3: isomiR profile
-run_functional: false   # phase 3: miRNA target enrichment
+run_functional: false   # phase 3: miRNA target enrichment (needs mirtarbase_file)
+
+# Phase 3 (run_functional): miRTarBase MTI file for the species (hsa). Required
+# when run_functional is true; download it once and set the path.
+mirtarbase_file: null
+
+# Phase 2 references (run_biotype). genome_fasta/gtf/ncrna_bed are required;
+# bowtie_index is reused as-is when it exists (e.g. the index published by the
+# nf-core run), otherwise built once from genome_fasta. trim3p is the number of
+# nt trimmed from the 3' end of each read (0 when nf-core was run with the
+# correct adapter).
+genome_fasta: null
+gtf:          null
+ncrna_bed:    null
+bowtie_index: null
+trim3p: 0
 
 # Read probes (optional): set probe_file to a probes.tsv and/or
 # probe_top_unknown_n > 0 to count reads derived from given constructs.

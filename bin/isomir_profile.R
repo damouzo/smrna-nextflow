@@ -50,10 +50,12 @@ snp  <- as.integer(dt$iso_snp)
 
 tot <- rowsum(m, group = miRNA)                         # miRNA x sample
 sum_if <- function(mask) {
-  if (sum(mask) == 0) return(matrix(0, nrow = nrow(tot), ncol = ncol(tot),
-                                    dimnames = dimnames(tot)))
+  out <- matrix(0, nrow = nrow(tot), ncol = ncol(tot), dimnames = dimnames(tot))
+  if (!any(mask)) return(out)
+  # rowsum() drops miRNAs with no rows passing the mask, so fill by name.
   rr <- rowsum(m[mask, , drop = FALSE], group = miRNA[mask])
-  rr[rownames(tot), , drop = FALSE]
+  out[rownames(rr), ] <- rr
+  out
 }
 canon <- sum_if(iso5 == 0 & iso3 == 0 & add3 == 0 & snp == 0)
 s5    <- sum_if(iso5 != 0)
@@ -123,6 +125,7 @@ for (i in seq_len(nrow(con))) {
 # isomiR DE per contrast (feature = isomir)
 # ------------------------------------------------------------------------
 counts_iso <- round(agg)
+iso_summary_rows <- list()
 for (i in seq_len(nrow(con))) {
   r <- con[i]
   grp <- as.character(r$norm_group)
@@ -147,6 +150,12 @@ for (i in seq_len(nrow(con))) {
                   lfcSE = res$lfcSE, stat = res$stat, pvalue = res$pvalue, padj = res$padj)
   d[, direction := fifelse(!is.na(padj) & padj < opt$alpha, fifelse(log2FC_shrunk > 0, "up", "down"), "ns")]
   d[, sig_lfc1 := !is.na(padj) & padj < opt$alpha & abs(log2FC_shrunk) >= opt$lfc_flag]
+  iso_summary_rows[[length(iso_summary_rows) + 1]] <- data.table(
+    contrast_id = r$contrast_id,
+    n_tested    = sum(!is.na(d$pvalue)),
+    n_up        = sum(d$direction == "up", na.rm = TRUE),
+    n_down      = sum(d$direction == "down", na.rm = TRUE),
+    n_sig_lfc1  = sum(d$sig_lfc1, na.rm = TRUE))
   od <- file.path("deliverables/isomir/de_isomir", as.character(r$contrast_id))
   dir.create(od, recursive = TRUE, showWarnings = FALSE)
   fwrite(d, file.path(od, "de_master.tsv"), sep = "\t", quote = FALSE, na = "")
@@ -166,6 +175,11 @@ for (i in seq_len(nrow(con))) {
 # ------------------------------------------------------------------------
 dir.create("deliverables/isomir", recursive = TRUE, showWarnings = FALSE)
 fwrite(profile, "deliverables/isomir/isomir_profile_by_sample.tsv", sep = "\t", quote = FALSE, na = "")
+
+iso_summary <- if (length(iso_summary_rows) > 0) rbindlist(iso_summary_rows) else
+  data.table(contrast_id = character(), n_tested = integer(), n_up = integer(),
+             n_down = integer(), n_sig_lfc1 = integer())
+fwrite(iso_summary, "deliverables/isomir/isomir_summary.tsv", sep = "\t", quote = FALSE, na = "")
 
 iso_counts_out <- data.table(isomir = rownames(counts_iso), as.data.table(counts_iso))
 setnames(iso_counts_out, c("isomir", samples))
