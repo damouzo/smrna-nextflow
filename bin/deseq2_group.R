@@ -205,6 +205,38 @@ write_de <- function(dt, dir) {
          file.path(dir, "de_significant_lfc1.tsv"), sep = "\t", quote = FALSE, na = "")
 }
 
+# Per-sample normalized counts of the top significant miRNAs, so a hit driven
+# by a single sample is visible. Written next to the contrast deliverables.
+write_norm_counts <- function(dds, dt, out_dir, n_top = 20) {
+  sig <- dt[!is.na(padj) & padj < opt$alpha & abs(log2FC_shrunk) >= opt$lfc_flag]
+  if (nrow(sig) == 0) return(invisible(NULL))
+  mirs <- sig[order(-abs(log2FC_shrunk))][seq_len(min(n_top, .N))]$mirna
+  norm <- counts(dds, normalized = TRUE)
+  mirs <- mirs[mirs %in% rownames(norm)]
+  if (length(mirs) == 0) return(invisible(NULL))
+  long <- data.table(
+    sample_id  = rep(colnames(norm), each = length(mirs)),
+    mirna      = rep(mirs, times = ncol(norm)),
+    norm_count = as.vector(norm[mirs, , drop = FALSE])
+  )
+  cond <- data.table(sample_id = colnames(norm),
+                     condition = as.character(colData(dds)$condition))
+  long <- merge(long, cond, by = "sample_id")
+  long[, mirna := factor(mirna, levels = mirs)]
+  fwrite(long, file.path(out_dir, "norm_counts_top.tsv"), sep = "\t", quote = FALSE, na = "")
+  p <- ggplot(long, aes(sample_id, norm_count, color = condition)) +
+    geom_point(size = 2) +
+    scale_y_log10() +
+    facet_wrap(~ mirna, scales = "free_y") +
+    labs(x = NULL, y = "normalized counts (log10)", color = NULL,
+         title = "Normalized counts of top DE miRNAs") +
+    theme_bw() +
+    theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
+  ggsave(file.path(out_dir, "plots", "norm_counts_top.pdf"), p, width = 9, height = 7, device = "pdf")
+  ggsave(file.path(out_dir, "plots", "norm_counts_top.png"), p, width = 9, height = 7, dpi = 150)
+  invisible(NULL)
+}
+
 # ------------------------------------------------------------------------
 # Exploration (main only): VST, PCA, sample distances
 # ------------------------------------------------------------------------
@@ -367,6 +399,7 @@ for (run_name in names(runs)) {
       ggsave(file.path("deliverables/de", cid, "plots", "volcano.pdf"), volcano, width = 7, height = 6, device = "pdf")
       ggsave(file.path("deliverables/de", cid, "plots", "volcano.png"), volcano, width = 7, height = 6, dpi = 150)
       contrast_pca(dds, ref, trt, file.path("deliverables/de", cid, "plots"))
+      write_norm_counts(dds, dt, file.path("deliverables/de", cid))
     } else {
       write_de(dt, file.path("raw/deseq2", run_name, cid))
     }

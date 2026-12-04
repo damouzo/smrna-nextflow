@@ -28,8 +28,9 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
   and `sample_distance_heatmap.{pdf,png}`.
 - `de/<contrast_id>/` — `de_master.tsv` (every tested miRNA),
   `de_significant.tsv` (`padj < alpha`), `de_significant_lfc1.tsv`
-  (`padj < alpha` and `|log2FC_shrunk| > lfc_flag`), plus
-  `plots/{pca,volcano}.{pdf,png}`.
+  (`padj < alpha` and `|log2FC_shrunk| > lfc_flag`), `norm_counts_top.tsv`
+  (per-sample normalised counts of the top DE miRNAs) and
+  `plots/{pca,volcano,norm_counts_top}.{pdf,png}`.
 - `de/contrast_comparison/` — cross-contrast Venn/UpSet (`plots/`) and
   membership tables (`tables/contrast_count_<combined|up|down>.tsv`).
 - `reports/` — `smrna_report.html` (run) and one `<contrast_id>.html` per
@@ -39,8 +40,10 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
   `unmapped`), `composition_delta.tsv` (per-contrast percentage-point change),
   `biotype_comparison.tsv` (M6 vs phase-1 estimates: miRNA vs mirtop, tRNA/rRNA
   vs mirTrace), `biotype_counts.tsv` (class x sample read counts),
-  `composition_stacked_bar.{pdf,png}` and, when `biotype_run_de` is on,
-  `de/<class>/<contrast_id>/{de_master,de_significant}.tsv` (feature-level DE).
+  `top_unknown_annotated.tsv` (the phase-1 top `unknown` sequences labelled with
+  their M6 class), `composition_stacked_bar.{pdf,png}` and, when
+  `biotype_run_de` is on, `de/<class>/<contrast_id>/{de_master,de_significant}.tsv`
+  (feature-level DE, with merged-locus `chr/start/end/strand` columns).
 - `probes/` — optional (read probes): `probe_summary.tsv` (reads derived from given
   probe sequences), `probe_hits.tsv` and `top_unknown_by_sample.tsv`.
 - `isomir/` — optional (`run_isomir`): `isomir_profile_by_sample.tsv` (fraction
@@ -51,8 +54,10 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
   `isomir_fraction_stacked_bar.{pdf,png}`.
 - `functional/` — optional (`run_functional`): `targets.tsv` (validated
   miRTarBase targets of the significant miRNAs, per contrast and direction),
+  `targets_per_mirna.tsv` (targets contributed by each significant miRNA),
   `functional_summary.tsv`, `unmatched_mirnas.tsv` (significant miRNAs with no
-  miRTarBase name), `ora_top_terms.{pdf,png}` and
+  target, split into `not_in_mirtarbase` vs `no_target_at_evidence`),
+  `ora_top_terms.{pdf,png}` and
   `<contrast_id>/{targets.tsv, ora_up.tsv, ora_down.tsv}` (GO BP
   over-representation, clusterProfiler).
 
@@ -83,7 +88,6 @@ in the `treatment` level of `contrasts.csv`.
 | `mirna_reads_mirtop` | mirtop reads after the isomiR filter (used by `LOW_DEPTH`) |
 | `mature_total` | reads in the mature-miRNA (edgeR) counts |
 | `canonical_frac`, `multi_assigned_frac` | fraction canonical / split across >1 miRNA |
-| `genome_mapped_pct` | reads mapped to the genome (on `*_mature_hairpin_genome`) |
 
 ## Column dictionary — `contrast_count_*.tsv`
 
@@ -144,9 +148,14 @@ columns as the miRNA `de_*.tsv`, one row per merged annotated feature.
 
 ## Column dictionary — optional phase-3 tables
 
-`functional/functional_summary.tsv`: `contrast_id, direction, n_sig_mirnas,
-n_target_genes, n_go_terms, top_term, top_padjust` — one row per contrast and
-direction; enrichment is run only when `n_sig_mirnas >= min_sig_mirnas`.
+`functional/functional_summary.tsv`: `contrast_id, direction,
+n_sig_mirnas_total, n_sig_mirnas_targeted, n_target_genes, n_go_terms_tested,
+n_go_terms_sig, top_term, top_padjust, top_mirnas, status` — one row per contrast
+and direction. `n_go_terms_sig` counts terms with `p.adjust < alpha` (not every
+tested term). Enrichment runs only when `n_sig_mirnas_targeted >= min_sig_mirnas`
+and `n_target_genes >= min_target_genes`; otherwise `status` records the reason
+and only the target table is written. Targets use miRTarBase evidence
+`mirtarbase_evidence` (`strong` drops `Functional MTI (Weak)`).
 `functional/<contrast_id>/ora_up.tsv` and `ora_down.tsv` are the clusterProfiler
 `enrichGO` (BP) tables for the up and down significant miRNAs.
 

@@ -18,6 +18,8 @@ option_list <- list(
               help = "samplesheet column with the batch (e.g. Exp4) [optional]"),
   make_option("--expected_adapter", type = "character",
               help = "adapter the nf-core run should have declared [required]"),
+  make_option("--qc_max_adapter_frac", type = "double", default = 0.01,
+              help = "warn if this fraction of reads ends with the adapter 5' prefix [optional]"),
   make_option("--source_dir", type = "character", default = NULL,
               help = "original nfcore_dir path recorded in the audit [optional]"),
   make_option("--outdir", type = "character", default = "results",
@@ -25,7 +27,11 @@ option_list <- list(
   make_option("--container", type = "character", default = NA,
               help = "container image recorded in software_versions/run_manifest [optional]"),
   make_option("--nextflow_version", type = "character", default = NA,
-              help = "Nextflow version recorded in software_versions/run_manifest [optional]")
+              help = "Nextflow version recorded in software_versions/run_manifest [optional]"),
+  make_option("--pipeline_version", type = "character", default = NA,
+              help = "smrna-nextflow version recorded in run_manifest [optional]"),
+  make_option("--pipeline_commit", type = "character", default = NA,
+              help = "smrna-nextflow git commit recorded in run_manifest [optional]")
 )
 
 opt <- parse_args(OptionParser(option_list = option_list,
@@ -71,8 +77,7 @@ required_files <- c(
   "mirna_quant/mirtop/joined_samples_mirtop.tsv",
   "mirna_quant/mirtop/mirna.tsv",
   "mirna_quant/edger_qc/mature_counts.csv",
-  "multiqc/multiqc_data/multiqc_general_stats.txt",
-  "multiqc/multiqc_data/multiqc_samtools_stats.txt"
+  "multiqc/multiqc_data/multiqc_general_stats.txt"
 )
 missing_files <- required_files[!file.exists(file.path(nfcore_dir, required_files))]
 if (length(missing_files) > 0) {
@@ -152,11 +157,19 @@ parse_collapsed <- function(path) {
   data.frame(seq = seqs, count = count, stringsAsFactors = FALSE)
 }
 
+# An untrimmed adapter leaves its 5' prefix at the read's 3' end. Search a
+# fixed 8-nt prefix of expected_adapter, weighted by read copies: specific
+# enough to be meaningful, short enough to survive a partial trim. A high
+# last-base fraction alone is not evidence of an adapter (cell-line reads end
+# in poly-T for biological reasons), so it is only reported.
+adapter_prefix <- toupper(substr(opt$expected_adapter, 1, 8))
+adapter_len    <- nchar(adapter_prefix)
+
 fasta_files <- list.files(file.path(nfcore_dir, "mirtrace"),
                           pattern = "\\.fastp\\.fasta$", recursive = TRUE, full.names = TRUE)
 fasta_files <- fasta_files[grepl("qc_passed_reads\\.all\\.collapsed", fasta_files)]
 fasta_files <- sort(fasta_files)
-last_base_note <- "not checked (no mirtrace collapsed FASTA found)"
+adapter_note <- "not checked (no mirtrace collapsed FASTA found)"
 end_tab <- NULL
 if (length(fasta_files) == 0) {
   warn("No mirtrace collapsed FASTA found; skipped the 3' adapter-leftover check.")
@@ -166,26 +179,33 @@ if (length(fasta_files) == 0) {
     s <- sub("\\.fastp\\.fasta$", "", basename(fa))
     reads <- parse_collapsed(fa)
     if (is.null(reads) || nrow(reads) == 0) next
+    total_count <- sum(reads$count)
     lb <- tapply(reads$count, substr(reads$seq, nchar(reads$seq), nchar(reads$seq)), sum)
     lb <- sort(lb, decreasing = TRUE)
-    total_count <- sum(lb)
+    dominant_frac <- max(tapply(reads$count, reads$seq, sum)) / total_count
+    enough_len <- nchar(reads$seq) >= adapter_len
+    is_adapter <- enough_len &
+      substr(reads$seq, nchar(reads$seq) - adapter_len + 1, nchar(reads$seq)) == adapter_prefix
+    adapter_frac <- sum(reads$count[is_adapter]) / total_count
     end_rows[[s]] <- data.frame(
-      sample_id     = s,
-      last_base     = names(lb)[1],
-      pct_last_base = round(100 * as.numeric(lb[1]) / total_count, 2),
-      pct_ends_ggg  = round(100 * sum(reads$count[grepl("G{3,}$", reads$seq)]) / total_count, 2),
+      sample_id          = s,
+      last_base          = names(lb)[1],
+      pct_last_base      = round(100 * as.numeric(lb[1]) / total_count, 2),
+      pct_ends_ggg       = round(100 * sum(reads$count[grepl("G{3,}$", reads$seq)]) / total_count, 2),
+      pct_adapter_prefix = round(100 * adapter_frac, 3),
+      pct_dominant_seq   = round(100 * dominant_frac, 2),
       stringsAsFactors = FALSE
     )
-    if (as.numeric(lb[1]) / total_count > 0.9) {
-      warn(sprintf("%s: last base is '%s' in %.1f%% of reads; likely adapter leftover.",
-                   s, names(lb)[1], 100 * as.numeric(lb[1]) / total_count))
+    if (adapter_frac > opt$qc_max_adapter_frac) {
+      warn(sprintf("%s: %.2f%% of reads end with the adapter prefix '%s'; likely adapter leftover.",
+                   s, 100 * adapter_frac, adapter_prefix))
     }
   }
   end_tab <- if (length(end_rows) > 0) do.call(rbind, end_rows) else NULL
   if (!is.null(end_tab)) {
-    dom <- sort(table(end_tab$last_base), decreasing = TRUE)
-    last_base_note <- sprintf("most common last base '%s' (%d/%d samples); per-sample table below",
-                              names(dom)[1], as.integer(dom[1]), nrow(end_tab))
+    adapter_note <- sprintf("adapter prefix '%s' checked; %d/%d samples above %.2f%%",
+                            adapter_prefix, sum(end_tab$pct_adapter_prefix > 100 * opt$qc_max_adapter_frac),
+                            nrow(end_tab), 100 * opt$qc_max_adapter_frac)
   }
 }
 
@@ -345,14 +365,15 @@ audit <- c(
   sprintf("- params file used: %s", params_file),
   sprintf("- genome FASTA: %s", as_str(genome)),
   sprintf("- declared adapter: %s (expected %s)", as_str(declared_adapter), opt$expected_adapter),
-  sprintf("- 3' end check: %s", last_base_note),
+  sprintf("- 3' end check: %s", adapter_note),
   "",
-  "## 3' end and poly-G",
+  "## 3' end, poly-G and adapter leftover",
   if (is.null(end_tab)) "- not checked"
-  else c("| sample_id | last_base | pct_last_base | pct_ends_ggg |",
-         "| --- | --- | --- | --- |",
-         sprintf("| %s | %s | %s | %s |",
-                 end_tab$sample_id, end_tab$last_base, end_tab$pct_last_base, end_tab$pct_ends_ggg)),
+  else c("| sample_id | last_base | pct_last_base | pct_ends_ggg | pct_adapter_prefix | pct_dominant_seq |",
+         "| --- | --- | --- | --- | --- | --- |",
+         sprintf("| %s | %s | %s | %s | %s | %s |",
+                 end_tab$sample_id, end_tab$last_base, end_tab$pct_last_base,
+                 end_tab$pct_ends_ggg, end_tab$pct_adapter_prefix, end_tab$pct_dominant_seq)),
   "",
   "## miRBase references",
   sprintf("- mature: %s", as_str(mir_paths[["mature"]])),
@@ -450,8 +471,10 @@ pkg_ver <- vapply(pkgs, function(p)
   tryCatch(as.character(utils::packageVersion(p)), error = function(e) NA_character_),
   character(1))
 software_versions <- data.frame(
-  software = c("R", pkgs, "nf-core/smrnaseq", "nextflow", "container"),
+  software = c("R", pkgs, "smrna-nextflow", "smrna-nextflow_commit",
+               "nf-core/smrnaseq", "nextflow", "container"),
   version  = c(as.character(getRversion()), unname(pkg_ver),
+               as_str(opt$pipeline_version), as_str(opt$pipeline_commit),
                as_str(nf_version), as_str(opt$nextflow_version), as_str(opt$container)),
   stringsAsFactors = FALSE
 )
@@ -460,9 +483,10 @@ write_tsv(software_versions, "software_versions.tsv")
 # run_manifest.tsv: what produced this run and where.
 run_manifest <- data.frame(
   key   = c("run_date", "outdir", "nfcore_dir", "nfcore_version",
-            "nextflow_version", "container"),
+            "nextflow_version", "container", "pipeline_version", "pipeline_commit"),
   value = c(format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z"), as_str(opt$outdir), source_dir,
-            as_str(nf_version), as_str(opt$nextflow_version), as_str(opt$container)),
+            as_str(nf_version), as_str(opt$nextflow_version), as_str(opt$container),
+            as_str(opt$pipeline_version), as_str(opt$pipeline_commit)),
   stringsAsFactors = FALSE
 )
 write_tsv(run_manifest, "run_manifest.tsv")

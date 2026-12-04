@@ -55,10 +55,11 @@ workflow {
     def thr_keys = ['count_source', 'isomir_exclude_variants', 'isomir_max_shift_5p',
                     'isomir_max_shift_3p', 'isomir_min_len', 'qc_min_mirna_frac',
                     'qc_max_trna_frac', 'qc_max_rrna_frac', 'qc_min_mirna_reads',
-                    'qc_max_dominant_frac',
-                    'sensitivity_exclude_flags', 'min_cpm', 'min_total_count', 'alpha',
+                    'qc_max_dominant_frac', 'qc_max_adapter_frac',
+                    'min_cpm', 'min_total_count', 'alpha',
                     'lfc_flag', 'venn_max', 'shrink_type', 'n_top_var', 'isomir_min_reads',
-                    'min_sig_mirnas', 'seed', 'trim3p', 'bowtie_mismatches',
+                    'min_sig_mirnas', 'mirtarbase_evidence', 'min_target_genes', 'seed',
+                    'trim3p', 'bowtie_mismatches',
                     'bowtie_max_hits', 'min_overlap_frac', 'probe_mismatches',
                     'probe_min_len', 'probe_top_unknown_n', 'probe_top_hits_n',
                     'de_classes', 'biotype_run_de']
@@ -76,6 +77,24 @@ workflow {
 
     def nxf_version = nextflow.version.toString()
 
+    // Pipeline version (manifest) and the commit that produced this run, for
+    // traceability. Both fall back to 'unknown' when unavailable.
+    def pipeline_version = 'unknown'
+    try { pipeline_version = nextflow.manifest.version.toString() } catch (Exception e) { }
+    if (!pipeline_version || pipeline_version == 'unknown' || pipeline_version == 'null') {
+        try {
+            def m = (new File(projectDir.toString(), 'nextflow.config').text =~ /(?m)^\s*version\s*=\s*'([0-9][^']*)'/)
+            if (m.find()) pipeline_version = m.group(1)
+        } catch (Exception e) { }
+    }
+    def pipeline_commit = 'unknown'
+    try {
+        def proc = new ProcessBuilder('git', 'rev-parse', '--short', 'HEAD')
+                       .directory(new File(projectDir.toString())).redirectErrorStream(true).start()
+        proc.waitFor()
+        if (proc.exitValue() == 0) pipeline_commit = proc.inputStream.text.trim()
+    } catch (Exception e) { }
+
     // ---- Inputs -----------------------------------------------------------
     ch_nfcore_dir  = requireInput('nfcore_dir',  params.nfcore_dir)
     ch_samplesheet = requireInput('samplesheet', params.samplesheet)
@@ -86,8 +105,9 @@ workflow {
     VALIDATE_INPUTS(ch_nfcore_dir, ch_samplesheet, ch_contrasts,
                     file("${projectDir}/bin/validate_inputs.R"), params.batch_col ?: '',
                     params.expected_adapter,
+                    params.qc_max_adapter_frac,
                     params.outdir, params.container ?: 'ghcr.io/damouzo/smrna-nextflow:latest',
-                    nxf_version)
+                    nxf_version, pipeline_version, pipeline_commit)
 
     // ---- Build counts (bin/build_counts.R) --------------------------------
     BUILD_COUNTS(
@@ -175,6 +195,7 @@ workflow {
             VALIDATE_INPUTS.out.samplesheet,
             VALIDATE_INPUTS.out.contrasts,
             BUILD_COUNTS.out.qc_table,
+            BUILD_COUNTS.out.top_unknown,
             file(params.gtf),
             file(params.ncrna_bed),
             file(params.genome_fasta),
@@ -230,6 +251,8 @@ workflow {
             params.species,
             file(params.mirtarbase_file),
             params.min_sig_mirnas,
+            params.mirtarbase_evidence,
+            params.min_target_genes,
             params.alpha,
             params.lfc_flag,
             params.seed

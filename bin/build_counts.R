@@ -50,11 +50,10 @@ excl_tags <- trimws(strsplit(opt$isomir_exclude_variants, ",", fixed = TRUE)[[1]
 nfcore_dir    <- opt$nfcore_dir
 joined_tsv    <- file.path(nfcore_dir, "mirna_quant/mirtop/joined_samples_mirtop.tsv")
 mature_csv    <- file.path(nfcore_dir, "mirna_quant/edger_qc/mature_counts.csv")
-samtools_tsv  <- file.path(nfcore_dir, "multiqc/multiqc_data/multiqc_samtools_stats.txt")
 fastp_dir     <- file.path(nfcore_dir, "fastp/on_raw")
 mirtrace_dir  <- file.path(nfcore_dir, "mirtrace")
 
-for (p in c(joined_tsv, mature_csv, samtools_tsv)) {
+for (p in c(joined_tsv, mature_csv)) {
   if (!file.exists(p)) die(sprintf("Missing nf-core file: %s", p))
 }
 if (!dir.exists(fastp_dir))    die(sprintf("Missing fastp directory: %s", fastp_dir))
@@ -130,7 +129,7 @@ message(sprintf("mature miRNAs not present in mirtop: %d (kept, sensitivity only
                 length(unmatched)))
 
 # ------------------------------------------------------------------------
-# QC table: fastp, mirTrace, samtools + mirtop/mature totals
+# QC table: fastp, mirTrace + mirtop/mature totals
 # ------------------------------------------------------------------------
 fastp_reads <- function(s) {
   p <- file.path(fastp_dir, paste0(s, ".fastp.json"))
@@ -142,11 +141,6 @@ fastp_reads <- function(s) {
 fp <- vapply(samples, fastp_reads, numeric(2))         # 2 x n
 reads_raw    <- fp["raw", ]
 reads_passed <- fp["passed", ]
-
-st <- fread(samtools_tsv)
-st_gen <- st[grepl("_mature_hairpin_genome$", Sample)]
-genome_pct <- setNames(as.numeric(st_gen$reads_mapped_percent),
-                       sub("_mature_hairpin_genome$", "", st_gen$Sample))
 
 # Per-sample mirTrace categories: percentage and total classified reads.
 rnatype_totals <- function(s) {
@@ -239,8 +233,7 @@ qc <- data.table(
   mirna_reads_mirtop    = as.numeric(read_tot),
   mature_total          = as.numeric(mature_total),
   canonical_frac        = as.numeric(canonical_frac),
-  multi_assigned_frac   = as.numeric(multi_frac),
-  genome_mapped_pct     = as.numeric(genome_pct[samples])
+  multi_assigned_frac   = as.numeric(multi_frac)
 )
 
 # ------------------------------------------------------------------------

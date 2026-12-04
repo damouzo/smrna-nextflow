@@ -55,6 +55,8 @@ process FUNCTIONAL {
     val  species
     path mirtarbase_file
     val  min_sig_mirnas
+    val  mirtarbase_evidence
+    val  min_target_genes
     val  alpha
     val  lfc_flag
     val  seed
@@ -69,6 +71,8 @@ process FUNCTIONAL {
         --mirtarbase_file ${mirtarbase_file} \\
         --species ${species} \\
         --min_sig_mirnas ${min_sig_mirnas} \\
+        --mirtarbase_evidence ${mirtarbase_evidence} \\
+        --min_target_genes ${min_target_genes} \\
         --alpha ${alpha} \\
         --lfc_flag ${lfc_flag} \\
         --seed ${seed}

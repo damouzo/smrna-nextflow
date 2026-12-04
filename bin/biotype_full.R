@@ -19,6 +19,7 @@ option_list <- list(
   make_option("--samplesheet", type = "character", help = "samplesheet_validated.csv [required]"),
   make_option("--contrasts", type = "character", help = "contrasts_validated.csv [required]"),
   make_option("--qc_table", type = "character", help = "qc_table.tsv from phase 1 [required]"),
+  make_option("--top_unknown", type = "character", default = NULL, help = "top_unknown_sequences.tsv from phase 1 [optional]"),
   make_option("--trim3p", type = "integer", help = "nt trimmed from 3' end [required]"),
   make_option("--bowtie_mismatches", type = "integer", help = "bowtie -v [required]"),
   make_option("--bowtie_max_hits", type = "integer", help = "max alignments kept [required]"),
@@ -56,6 +57,16 @@ de_classes <- trimws(strsplit(opt$de_classes, ",", fixed = TRUE)[[1]])
 meta <- fread(opt$samplesheet)
 con  <- fread(opt$contrasts)
 samples <- as.character(meta$sample_id)
+
+# Top 'unknown' sequences per sample from phase 1, to annotate with the biotype class.
+top_unknown <- NULL
+if (!is.null(opt$top_unknown) && file.exists(opt$top_unknown)) {
+  top_unknown <- fread(opt$top_unknown)
+  if (!all(c("sample_id", "sequence") %in% names(top_unknown))) {
+    warning("top_unknown file lacks sample_id/sequence; skipping the biotype class annotation.", call. = FALSE)
+    top_unknown <- NULL
+  }
+}
 
 harmonize_chr <- function(x) {
   x <- sub("^chr", "", x)
@@ -127,6 +138,9 @@ ann <- merge_annotation(ann)
 fwrite(ann, "annotation.bed", sep = "\t", col.names = FALSE, quote = FALSE)
 message(sprintf("annotation: %d features, %d classes", nrow(ann), uniqueN(ann$class)))
 
+# Merged-locus coordinates per feature_id, for manual lookup in the class DE.
+feature_coords <- unique(ann[, .(feature = feature_id, chr, start, end, strand)])
+
 # ------------------------------------------------------------------------
 # 2. bowtie index (build once if not provided)
 # ------------------------------------------------------------------------
@@ -154,13 +168,35 @@ if (is.null(index_prefix) || !file.exists(paste0(index_prefix, ".1.ebwt"))) {
 # ------------------------------------------------------------------------
 read_fasta_reads <- function(fa) {
   lines <- readLines(fa, warn = FALSE)
-  hdr <- lines[startsWith(lines, ">")]
+  is_hdr <- startsWith(lines, ">")
+  hdr <- lines[is_hdr]
+  seqs <- lines[!is_hdr]
+  if (length(hdr) == 0 || length(hdr) != length(seqs)) {
+    stop(sprintf("Collapsed FASTA is not header/sequence pairs: %s", fa), call. = FALSE)
+  }
   name  <- sub("^>", "", sub(" .*$", "", hdr))
   count <- as.numeric(sub(".*_x", "", name))
-  data.table(qname = name, count = count)
+  data.table(qname = name, count = count, seq = toupper(seqs))
 }
 
-assign_sample <- function(sample) {
+# Label the sample's top 'unknown' sequences with the biotype class assigned to the
+# read carrying that sequence (unmapped/multimap_gt_max/mapped_unannotated or a
+# feature class). Returns an empty table when no top sequences are provided.
+top_seqs_annot <- function(sample, reads, read_class, top_seqs) {
+  if (is.null(top_seqs) || length(top_seqs) == 0) return(data.table())
+  if (nrow(read_class) == 0) {
+    out <- reads[seq %in% top_seqs, .(sample = sample, sequence = seq,
+                                      m6_class = "unmapped", reads = count)]
+  } else {
+    m <- merge(reads[, .(qname, seq, count)], read_class, by = "qname")
+    out <- m[seq %in% top_seqs, .(sample = sample, sequence = seq,
+                                  m6_class = class, reads = count)]
+  }
+  if (nrow(out) == 0) return(data.table())
+  out[, .(reads = sum(reads)), by = .(sample, sequence, m6_class)]
+}
+
+assign_sample <- function(sample, top_seqs = NULL) {
   fa <- file.path(opt$nfcore_dir, "mirtrace", sample,
                   "qc_passed_reads.all.collapsed", paste0(sample, ".fastp.fasta"))
   if (!file.exists(fa)) stop(sprintf("Missing collapsed FASTA: %s", fa), call. = FALSE)
@@ -182,8 +218,9 @@ assign_sample <- function(sample) {
   sam <- fread(cmd = sprintf("cut -f1-11 %s", shQuote(sam_file)),
                header = FALSE, sep = "\t")
   if (nrow(sam) == 0) {
+    top_annot <- top_seqs_annot(sample, reads, data.table(qname = character(), class = character()), top_seqs)
     return(list(counts = data.table(class = "unmapped", count = total_reads),
-                features = data.table(), stats = data.table(
+                features = data.table(), top_annot = top_annot, stats = data.table(
                   sample = sample, total_reads = total_reads, unmapped = total_reads,
                   multimap_gt_max = 0, annotated = 0, mapped_unannotated = 0)))
   }
@@ -209,6 +246,7 @@ assign_sample <- function(sample) {
 
   records <- 0; mapped_unannotated <- 0; feature_dt <- data.table()
   class_counts <- data.table(class = character(), count = numeric())
+  best <- data.table()
   if (nrow(aln) > 0) {
     reads_bed <- paste0(sample, ".reads.bed")
     fwrite(aln[, .(rname, start, end, qname, score = ".", strand)], reads_bed,
@@ -250,20 +288,34 @@ assign_sample <- function(sample) {
     data.table(class = "mapped_unannotated", count = mapped_unannotated)
   ), fill = TRUE)
 
+  # Per-read class, used to label the top 'unknown' sequences with the biotype class.
+  read_class <- data.table(qname = reads$qname, class = "unmapped")
+  mm <- reads$qname[reads$n_align > opt$bowtie_max_hits]
+  if (length(mm) > 0) read_class[qname %in% mm, class := "multimap_gt_max"]
+  if (nrow(best) > 0) {
+    bc <- unique(best[, .(qname = r_name, class = a_class)])
+    read_class[bc, on = "qname", class := i.class]
+  }
+  unann <- setdiff(assignable$qname, best$r_name)
+  if (length(unann) > 0) read_class[qname %in% unann, class := "mapped_unannotated"]
+  top_annot <- top_seqs_annot(sample, reads, read_class, top_seqs)
+
   stats <- data.table(sample = sample, total_reads = total_reads, unmapped = unmapped,
                       multimap_gt_max = multimap,
                       annotated = total_reads - unmapped - multimap - mapped_unannotated,
                       mapped_unannotated = mapped_unannotated)
   file.remove(sam_file)
-  list(counts = counts, features = feature_dt, stats = stats)
+  list(counts = counts, features = feature_dt, top_annot = top_annot, stats = stats)
 }
 
-all_counts <- list(); all_features <- list(); all_stats <- list()
+all_counts <- list(); all_features <- list(); all_stats <- list(); all_top_annot <- list()
+top_seqs_by_sample <- if (!is.null(top_unknown)) split(top_unknown$sequence, top_unknown$sample_id) else list()
 for (s in samples) {
-  res <- assign_sample(s)
+  res <- assign_sample(s, top_seqs_by_sample[[s]])
   ct <- res$counts; ct[, sample := s]
   all_counts[[s]] <- ct
   if (nrow(res$features) > 0) { res$features[, sample := s]; all_features[[s]] <- res$features }
+  if (nrow(res$top_annot) > 0) all_top_annot[[s]] <- res$top_annot
   all_stats[[s]] <- res$stats
   message(sprintf("biotype %s done", s))
 }
@@ -313,8 +365,8 @@ comp_delta <- if (length(delta_rows) > 0) rbindlist(delta_rows) else
 # ------------------------------------------------------------------------
 # comparison vs phase-1 estimates (per sample)
 # ------------------------------------------------------------------------
-# M6 vs mirtop for miRNA, and M6 vs mirTrace for tRNA/rRNA. All percentages use
-# the mirTrace-passed total (the same read universe M6 counts).
+# biotype vs mirtop for miRNA, and biotype vs mirTrace for tRNA/rRNA. All percentages use
+# the mirTrace-passed total (the same read universe the biotype counts).
 rnatype_counts <- function(s) {
   p <- file.path(opt$nfcore_dir, "mirtrace", s, "mirtrace-stats-rnatype.tsv")
   if (!file.exists(p)) stop(sprintf("Missing mirTrace rnatype file: %s", p), call. = FALSE)
@@ -363,7 +415,7 @@ run_de_class <- function(cl) {
   mat <- dcast(f, feature ~ sample, value.var = "count", fill = 0)
   feats <- mat$feature
   # Sequences with N locations contribute n/N per feature, so the matrix is
-  # fractional; DESeq2 requires integer-valued counts. Round once here (as M1
+  # fractional; DESeq2 requires integer-valued counts. Round once here (as build_counts
   # does for the 1/k miRNA split); this matrix is local to the DE.
   m <- round(as.matrix(mat[, -1, with = FALSE])); rownames(m) <- feats
   for (cid in unique(con$contrast_id)) {
@@ -389,6 +441,11 @@ run_de_class <- function(cl) {
                      lfcSE = res$lfcSE, stat = res$stat, pvalue = res$pvalue, padj = res$padj)
     dt[, direction := fifelse(!is.na(padj) & padj < opt$alpha, fifelse(log2FC_shrunk > 0, "up", "down"), "ns")]
     dt[, sig_lfc1 := !is.na(padj) & padj < opt$alpha & abs(log2FC_shrunk) >= opt$lfc_flag]
+    # Add the merged-locus coordinates so a URS id can be located by hand.
+    dt <- merge(feature_coords, dt, by = "feature", all.y = TRUE)
+    setcolorder(dt, c("feature", "chr", "start", "end", "strand", "baseMean",
+                      "log2FC_mle", "log2FC_shrunk", "lfcSE", "stat", "pvalue", "padj",
+                      "direction", "sig_lfc1"))
     dir.create(file.path("deliverables/biotype/de", cl, cid), recursive = TRUE, showWarnings = FALSE)
     fwrite(dt, file.path("deliverables/biotype/de", cl, cid, "de_master.tsv"),
            sep = "\t", quote = FALSE, na = "")
@@ -410,6 +467,20 @@ fwrite(comp_wide,  "deliverables/biotype/biotype_composition.tsv", sep = "\t", q
 fwrite(comp_delta, "deliverables/biotype/composition_delta.tsv", sep = "\t", quote = FALSE, na = "")
 fwrite(cmp,        "deliverables/biotype/biotype_comparison.tsv", sep = "\t", quote = FALSE, na = "")
 fwrite(rbindlist(all_stats, fill = TRUE), "raw/biotype/alignment_stats.tsv", sep = "\t", quote = FALSE)
+
+# Top 'unknown' sequences labelled with the biotype class, keeping the phase-1 rank
+# and abundance so the report can show that 'unknown' is not necessarily junk.
+if (length(all_top_annot) > 0) {
+  top_annot_all <- rbindlist(all_top_annot, fill = TRUE)
+  if (!is.null(top_unknown) && "rank" %in% names(top_unknown)) {
+    top_annot_all <- merge(top_annot_all,
+                           top_unknown[, .(sample = sample_id, sequence, rank, pct_of_passed)],
+                           by = c("sample", "sequence"), all.x = TRUE)
+    setorder(top_annot_all, sample, rank)
+  }
+  fwrite(top_annot_all, "deliverables/biotype/top_unknown_annotated.tsv",
+         sep = "\t", quote = FALSE, na = "")
+}
 
 if (nrow(feat_long) > 0) {
   for (cl in unique(feat_long$class)) {

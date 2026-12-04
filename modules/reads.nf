@@ -20,6 +20,7 @@ process BIOTYPE_FULL {
     path samplesheet
     path contrasts
     path qc_table
+    path top_unknown
     path gtf
     path ncrna_bed
     path genome_fasta
@@ -57,6 +58,7 @@ process BIOTYPE_FULL {
         --samplesheet ${samplesheet} \\
         --contrasts ${contrasts} \\
         --qc_table ${qc_table} \\
+        --top_unknown ${top_unknown} \\
         --trim3p ${trim3p} \\
         --bowtie_mismatches ${bowtie_mismatches} \\
         --bowtie_max_hits ${bowtie_max_hits} \\

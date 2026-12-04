@@ -2,6 +2,11 @@
 # miRNA target enrichment (phase 3). Validated miRTarBase targets, matched by
 # mature miRNA name, and GO BP over-representation per contrast and direction.
 # Reads the published de_master tables and writes deliverables/functional/.
+#
+# The evidence level is configurable: 'strong' keeps Functional MTI only,
+# 'weak' keeps Functional MTI (incl. Weak), 'all' keeps every support type.
+# Enrichment is omitted (target table only) when a direction has fewer than
+# min_sig_mirnas significant miRNAs with a target or fewer than min_target_genes.
 
 suppressPackageStartupMessages({
   library(optparse)
@@ -14,7 +19,11 @@ option_list <- list(
   make_option("--outdir", type = "character", help = "pipeline outdir [required]"),
   make_option("--mirtarbase_file", type = "character", help = "miRTarBase MTI file [required]"),
   make_option("--species", type = "character", help = "species prefix (hsa, mmu) [required]"),
-  make_option("--min_sig_mirnas", type = "integer", help = "min significant miRNAs per direction [required]"),
+  make_option("--min_sig_mirnas", type = "integer", help = "min significant miRNAs with a target per direction [required]"),
+  make_option("--mirtarbase_evidence", type = "character", default = "strong",
+              help = "strong | weak | all [optional]"),
+  make_option("--min_target_genes", type = "integer", default = 20,
+              help = "min target genes to run enrichment [optional]"),
   make_option("--alpha", type = "double", help = "FDR threshold [required]"),
   make_option("--lfc_flag", type = "double", help = "sig_lfc1 |log2FC| [required]"),
   make_option("--seed", type = "integer", help = "random seed [required]")
@@ -26,6 +35,7 @@ req <- c("outdir", "mirtarbase_file", "species", "min_sig_mirnas", "alpha", "lfc
 for (a in req) if (is.null(opt[[a]])) stop(sprintf("Missing required argument --%s. Run with --help.", a), call. = FALSE)
 if (!dir.exists(opt$outdir)) stop(sprintf("--outdir does not exist: %s", opt$outdir), call. = FALSE)
 if (!file.exists(opt$mirtarbase_file)) stop(sprintf("File not found: %s", opt$mirtarbase_file), call. = FALSE)
+evidence <- match.arg(opt$mirtarbase_evidence, c("strong", "weak", "all"))
 set.seed(opt$seed)
 
 # OrgDb per species; add new rows here (and to the container) to support more.
@@ -65,18 +75,32 @@ read_mti <- function(path) {
 mti <- read_mti(opt$mirtarbase_file)
 n0 <- nrow(mti)
 if (!all(is.na(mti$sp))) mti <- mti[sp == opt$species]
-if (!all(is.na(mti$support))) {
-  sup <- tolower(mti$support)
-  keep <- grepl("functional", sup) & !grepl("non[- ]?functional", sup)
-  message(sprintf("mirtarbase: kept %d/%d rows as functional MTIs.", sum(keep), nrow(mti)))
-  mti <- mti[keep]
-}
 mti <- mti[!is.na(entrez) & entrez != "" & toupper(entrez) != "NA"]
 mti[, entrez := sub("\\..*$", "", trimws(entrez))]
+
+# Names present in the species file regardless of support type: a significant
+# miRNA absent here is a miRBase-version mismatch, not a missing target.
+names_in_mirtar <- unique(mti$mirna)
+
+# Evidence filter on the Support Type column.
+if (!all(is.na(mti$support))) {
+  sup <- tolower(mti$support)
+  is_functional <- grepl("functional", sup) & !grepl("non[- ]?functional", sup)
+  keep <- switch(evidence,
+    strong = is_functional & !grepl("weak", sup),
+    weak   = is_functional,
+    all    = rep(TRUE, nrow(mti)))
+  message(sprintf("mirtarbase: evidence '%s' kept %d/%d rows after species filter.",
+                  evidence, sum(keep), nrow(mti)))
+  mti <- mti[keep]
+}
 mti <- unique(mti, by = c("mirna", "entrez"))
 message(sprintf("mirtarbase: %d/%d rows for species '%s', %d miRNAs, %d target genes.",
                 nrow(mti), n0, opt$species, uniqueN(mti$mirna), uniqueN(mti$entrez)))
-if (nrow(mti) == 0) stop("No miRTarBase rows left after filtering; check --species and the file.", call. = FALSE)
+if (nrow(mti) == 0) {
+  warning(sprintf("No miRTarBase rows left at evidence '%s'; writing empty target tables.", evidence),
+          call. = FALSE)
+}
 
 # ------------------------------------------------------------------------
 # Contrasts with a main de_master.tsv.
@@ -91,17 +115,19 @@ if (length(cids) == 0) stop(sprintf("No deliverables/de/<contrast_id>/de_master.
 tested <- unique(unlist(lapply(cids, function(c) fread(file.path(de_root, c, "de_master.tsv"))$mirna)))
 universe <- unique(mti[mirna %in% tested, entrez])
 if (length(universe) == 0) {
-  stop(sprintf("No tested miRNA (%d) matched a miRTarBase name; check --species and the file.", length(tested)), call. = FALSE)
+  warning(sprintf("No tested miRNA (%d) matched a miRTarBase name at evidence '%s'; enrichment will be omitted.",
+                  length(tested), evidence), call. = FALSE)
 }
 
 empty_ora <- function() data.table(
   ID = character(), Description = character(), GeneRatio = character(), BgRatio = character(),
   pvalue = numeric(), p.adjust = numeric(), qvalue = numeric(), geneID = character(), Count = integer())
 
-targets_all   <- list()
-summary_rows  <- list()
-fig_rows      <- list()
-unmatched_all <- list()
+targets_all      <- list()
+per_mirna_all    <- list()
+summary_rows     <- list()
+fig_rows         <- list()
+unmatched_all    <- list()
 
 for (cid in cids) {
   dm <- fread(file.path(de_root, cid, "de_master.tsv"))
@@ -111,8 +137,12 @@ for (cid in cids) {
   cid_dir <- file.path("deliverables/functional", cid)
   dir.create(cid_dir, recursive = TRUE, showWarnings = FALSE)
 
-  um <- setdiff(unique(sig$mirna), unique(mti$mirna))
-  if (length(um) > 0) unmatched_all[[length(unmatched_all) + 1]] <- data.table(contrast_id = cid, mirna = um)
+  # Two distinct reasons a significant miRNA has no target.
+  not_in_mirtar <- setdiff(unique(sig$mirna), names_in_mirtar)
+  if (length(not_in_mirtar) > 0) {
+    unmatched_all[[length(unmatched_all) + 1]] <- data.table(
+      contrast_id = cid, mirna = not_in_mirtar, reason = "not_in_mirtarbase")
+  }
 
   tg <- merge(sig, mti[, .(mirna, target_gene = gene, entrez_id = entrez)],
               by = "mirna", allow.cartesian = TRUE)
@@ -125,10 +155,31 @@ for (cid in cids) {
   fwrite(tg, file.path(cid_dir, "targets.tsv"), sep = "\t", quote = FALSE, na = "")
 
   for (dir in c("up", "down")) {
+    sig_dir <- unique(sig[direction == dir, mirna])
+    if (length(sig_dir) == 0) next
+    # A name in the species file but with no target at this evidence level.
+    no_target <- setdiff(sig_dir, unique(tg[direction == dir, mirna]))
+    no_target <- intersect(no_target, names_in_mirtar)
+    if (length(no_target) > 0) {
+      unmatched_all[[length(unmatched_all) + 1]] <- data.table(
+        contrast_id = cid, mirna = no_target, reason = "no_target_at_evidence")
+    }
+
+    per_mir <- tg[direction == dir, .(n_targets = uniqueN(entrez_id)), by = mirna]
+    if (nrow(per_mir) > 0) {
+      per_mir[, `:=`(contrast_id = cid, direction = dir)]
+      setcolorder(per_mir, c("contrast_id", "direction", "mirna", "n_targets"))
+      setorder(per_mir, -n_targets, mirna)
+      per_mirna_all[[length(per_mirna_all) + 1]] <- per_mir
+    }
+
     genes <- unique(tg[direction == dir, entrez_id])
-    n_mir <- uniqueN(tg[direction == dir, mirna])
+    n_mir <- length(unique(tg[direction == dir, mirna]))
     res <- empty_ora()
-    if (n_mir >= opt$min_sig_mirnas && length(genes) > 0) {
+    status <- ""
+    if (n_mir < opt$min_sig_mirnas || length(genes) < opt$min_target_genes) {
+      status <- sprintf("enrichment omitted: %d sig miRNAs with a target, %d target genes", n_mir, length(genes))
+    } else {
       res <- tryCatch({
         eg <- enrichGO(gene = genes, universe = universe, OrgDb = orgdb,
                        keyType = "ENTREZID", ont = "BP", pAdjustMethod = "BH",
@@ -138,17 +189,26 @@ for (cid in cids) {
         warning(sprintf("enrichGO failed for %s/%s: %s", cid, dir, conditionMessage(e)), call. = FALSE)
         empty_ora()
       })
+      if (nrow(res) == 0) status <- "enrichment ran but returned no terms"
     }
     fwrite(res, file.path(cid_dir, paste0("ora_", dir, ".tsv")), sep = "\t", quote = FALSE, na = "")
 
     ord <- if (nrow(res) > 0) res[!is.na(p.adjust)][order(p.adjust)] else res[0]
+    sig_terms <- if (nrow(res) > 0) sum(!is.na(res$p.adjust) & res$p.adjust < opt$alpha) else 0L
+    top_mirs <- if (nrow(per_mir) > 0) paste(head(per_mir$mirna, 10), collapse = ",") else ""
     summary_rows[[length(summary_rows) + 1]] <- data.table(
-      contrast_id = cid, direction = dir, n_sig_mirnas = n_mir, n_target_genes = length(genes),
-      n_go_terms = nrow(res),
+      contrast_id = cid, direction = dir,
+      n_sig_mirnas_total = length(sig_dir),
+      n_sig_mirnas_targeted = n_mir,
+      n_target_genes = length(genes),
+      n_go_terms_tested = nrow(res),
+      n_go_terms_sig = sig_terms,
       top_term = if (nrow(ord) > 0) ord$Description[1] else NA_character_,
-      top_padjust = if (nrow(ord) > 0) ord$p.adjust[1] else NA_real_)
-    if (nrow(ord) > 0) {
-      top <- ord[seq_len(min(10, .N))]
+      top_padjust = if (nrow(ord) > 0) ord$p.adjust[1] else NA_real_,
+      top_mirnas = top_mirs,
+      status = status)
+    if (sig_terms > 0) {
+      top <- ord[!is.na(p.adjust) & p.adjust < opt$alpha][seq_len(min(10, sum(!is.na(ord$p.adjust) & ord$p.adjust < opt$alpha)))]
       fig_rows[[length(fig_rows) + 1]] <- data.table(
         contrast_id = cid, direction = dir, term = top$Description,
         p_adjust = top$p.adjust, count = top$Count)
@@ -166,14 +226,22 @@ targets <- if (length(targets_all) > 0) rbindlist(targets_all) else
              target_gene = character(), entrez_id = character())
 fwrite(targets, "deliverables/functional/targets.tsv", sep = "\t", quote = FALSE, na = "")
 
+per_mirna <- if (length(per_mirna_all) > 0) rbindlist(per_mirna_all) else
+  data.table(contrast_id = character(), direction = character(), mirna = character(),
+             n_targets = integer())
+fwrite(per_mirna, "deliverables/functional/targets_per_mirna.tsv", sep = "\t", quote = FALSE, na = "")
+
 unmatched <- if (length(unmatched_all) > 0) rbindlist(unmatched_all) else
-  data.table(contrast_id = character(), mirna = character())
+  data.table(contrast_id = character(), mirna = character(), reason = character())
+setorder(unmatched, contrast_id, reason, mirna)
 fwrite(unmatched, "deliverables/functional/unmatched_mirnas.tsv", sep = "\t", quote = FALSE, na = "")
 
 functional_summary <- if (length(summary_rows) > 0) rbindlist(summary_rows) else
-  data.table(contrast_id = character(), direction = character(), n_sig_mirnas = integer(),
-             n_target_genes = integer(), n_go_terms = integer(), top_term = character(),
-             top_padjust = numeric())
+  data.table(contrast_id = character(), direction = character(), n_sig_mirnas_total = integer(),
+             n_sig_mirnas_targeted = integer(), n_target_genes = integer(),
+             n_go_terms_tested = integer(), n_go_terms_sig = integer(), top_term = character(),
+             top_padjust = numeric(), top_mirnas = character(), status = character())
+setorder(functional_summary, contrast_id, direction)
 fwrite(functional_summary, "deliverables/functional/functional_summary.tsv", sep = "\t", quote = FALSE, na = "")
 
 if (length(fig_rows) > 0) {
@@ -189,5 +257,5 @@ if (length(fig_rows) > 0) {
   ggsave("deliverables/functional/ora_top_terms.png", p, width = 10, height = 8, dpi = 150)
 }
 
-message(sprintf("functional ok: %d contrasts, %d target rows, %d unmatched miRNAs, %d summary rows.",
-                length(cids), nrow(targets), nrow(unmatched), nrow(functional_summary)))
+message(sprintf("functional ok: evidence '%s', %d contrasts, %d target rows, %d unmatched, %d summary rows.",
+                evidence, length(cids), nrow(targets), nrow(unmatched), nrow(functional_summary)))
