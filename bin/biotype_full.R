@@ -52,6 +52,21 @@ for (p in c(opt$gtf, opt$ncrna_bed, opt$samplesheet, opt$contrasts, opt$qc_table
 }
 set.seed(opt$seed)
 
+# BuenColors "corona" (30 colours), hardcoded to keep BuenColors out of the
+# container dependencies. Recycled only past 30 categories.
+CORONA <- c(
+  "#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f",
+  "#bcbd22", "#17becf", "#ad494a", "#e7ba52", "#8ca252", "#756bb1", "#636363", "#aec7e8",
+  "#ff9896", "#98df8a", "#ffbb78", "#c5b0d5", "#c49c94", "#f7b6d2", "#c7c7c7", "#dbdb8d",
+  "#9edae5", "#e7969c", "#e7cb94", "#c7e9c0", "#de9ed6", "#d9d9d9")
+corona_pal <- function(levels) {
+  levels <- as.character(levels)
+  n <- length(levels)
+  cols <- if (n <= length(CORONA)) CORONA[seq_len(n)] else
+    c(CORONA, grDevices::hcl.colors(n - length(CORONA), "Dark 3"))
+  stats::setNames(cols[seq_len(n)], levels)
+}
+
 priority <- trimws(strsplit(opt$biotype_priority, ",", fixed = TRUE)[[1]])
 de_classes <- trimws(strsplit(opt$de_classes, ",", fixed = TRUE)[[1]])
 meta <- fread(opt$samplesheet)
@@ -489,11 +504,46 @@ if (nrow(feat_long) > 0) {
   }
 }
 
-comp_long <- melt(comp_wide, id.vars = c("sample_id", "condition", "norm_group"),
-                  variable.name = "category", value.name = "pct")
-p <- ggplot(comp_long, aes(factor(sample_id, levels = samples), pct, fill = category)) +
-  geom_col() + coord_flip() + labs(x = NULL, y = "percent", fill = NULL) + theme_bw()
-ggsave("deliverables/biotype/composition_stacked_bar.pdf", p, width = 9, height = 10, device = "pdf")
-ggsave("deliverables/biotype/composition_stacked_bar.png", p, width = 9, height = 10, dpi = 150)
+# ------------------------------------------------------------------------
+# Composition stacked bars: four views (per sample / group mean, x percent / counts)
+# ------------------------------------------------------------------------
+CLASSES <- setdiff(names(comp_wide), c("sample_id", "condition", "norm_group"))
+
+pct_sample <- melt(comp_wide, id.vars = c("sample_id", "condition", "norm_group"),
+                   measure.vars = CLASSES, variable.name = "category", value.name = "value")
+pct_sample[, x := factor(sample_id, levels = sort(unique(as.character(sample_id))))]
+pct_group <- pct_sample[, .(value = mean(value)), by = .(norm_group, category)]
+pct_group[, x := factor(norm_group, levels = sort(unique(as.character(norm_group))))]
+
+cnt_sample <- melt(counts_wide, id.vars = "class", variable.name = "sample_id", value.name = "value")
+setnames(cnt_sample, "class", "category")
+cnt_sample <- merge(cnt_sample, meta[, .(sample_id, norm_group)], by = "sample_id")
+cnt_sample[, x := factor(sample_id, levels = sort(unique(as.character(sample_id))))]
+cnt_group <- cnt_sample[, .(value = mean(value)), by = .(norm_group, category)]
+cnt_group[, x := factor(norm_group, levels = sort(unique(as.character(norm_group))))]
+
+stack_bar <- function(dt, ylab) {
+  dt <- copy(dt)
+  dt[, category := factor(category, levels = CLASSES)]
+  ggplot(dt, aes(x, value, fill = category)) +
+    geom_col() + coord_flip() +
+    scale_fill_manual(values = corona_pal(CLASSES)) +
+    labs(x = NULL, y = ylab, fill = NULL) + theme_bw()
+}
+views <- list(
+  by_sample_pct    = stack_bar(pct_sample, "percent of reads"),
+  by_group_pct     = stack_bar(pct_group,  "mean percent of reads"),
+  by_sample_counts = stack_bar(cnt_sample, "reads"),
+  by_group_counts  = stack_bar(cnt_group,  "mean reads")
+)
+for (nm in names(views)) {
+  ggsave(file.path("deliverables/biotype", paste0("composition_stacked_bar_", nm, ".pdf")),
+         views[[nm]], width = 9, height = 10, device = "pdf")
+  ggsave(file.path("deliverables/biotype", paste0("composition_stacked_bar_", nm, ".png")),
+         views[[nm]], width = 9, height = 10, dpi = 150)
+}
+# Backward-compatible name = the per-sample percent view.
+ggsave("deliverables/biotype/composition_stacked_bar.pdf", views$by_sample_pct, width = 9, height = 10, device = "pdf")
+ggsave("deliverables/biotype/composition_stacked_bar.png", views$by_sample_pct, width = 9, height = 10, dpi = 150)
 
 message(sprintf("biotype_full ok: %d classes, %d samples.", nrow(counts_wide), length(samples)))

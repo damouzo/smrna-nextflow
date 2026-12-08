@@ -41,6 +41,21 @@ for (p in c(opt$counts_mirtop, opt$counts_mature, opt$samplesheet, opt$contrasts
 }
 set.seed(opt$seed)
 
+# BuenColors "corona" (30 colours), hardcoded to keep BuenColors out of the
+# container dependencies. Recycled only past 30 categories.
+CORONA <- c(
+  "#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f",
+  "#bcbd22", "#17becf", "#ad494a", "#e7ba52", "#8ca252", "#756bb1", "#636363", "#aec7e8",
+  "#ff9896", "#98df8a", "#ffbb78", "#c5b0d5", "#c49c94", "#f7b6d2", "#c7c7c7", "#dbdb8d",
+  "#9edae5", "#e7969c", "#e7cb94", "#c7e9c0", "#de9ed6", "#d9d9d9")
+corona_pal <- function(levels) {
+  levels <- as.character(levels)
+  n <- length(levels)
+  cols <- if (n <= length(CORONA)) CORONA[seq_len(n)] else
+    c(CORONA, grDevices::hcl.colors(n - length(CORONA), "Dark 3"))
+  stats::setNames(cols[seq_len(n)], levels)
+}
+
 group <- opt$group
 meta  <- fread(opt$samplesheet)
 con   <- fread(opt$contrasts)
@@ -258,28 +273,40 @@ explore <- function(dds, out_dir) {
   coords[, flagged := sample_id %in% flagged]
   fwrite(coords, file.path(out_dir, "pca_coords.tsv"), sep = "\t", quote = FALSE, na = "")
 
-  # Shape by batch only when every sample has one: mapping shape to an
-  # all-NA column drops every point (the donor groups have no batch).
-  pca_aes <- if (!anyNA(coords$batch)) {
-    aes(PC1, PC2, color = condition, shape = batch)
-  } else {
-    aes(PC1, PC2, color = condition)
+  # One PCA per colour variable: condition (corona) and, when every sample has
+  # a batch, batch (default hue). The report stacks them behind a
+  # group x colour-by tabset.
+  save_pca <- function(p, stem) {
+    ggsave(file.path(out_dir, paste0(stem, ".pdf")), p, width = 7, height = 6, device = "pdf")
+    ggsave(file.path(out_dir, paste0(stem, ".png")), p, width = 7, height = 6, dpi = 150)
+  }
+  pca_base <- function(col_aes) {
+    ggplot(coords, col_aes) +
+      geom_point(size = 3, stroke = 0.5) +
+      geom_point(data = coords[flagged == TRUE], color = "black", size = 3, shape = 1) +
+      ggrepel::geom_text_repel(aes(label = sample_id), size = 2.5, show.legend = FALSE) +
+      theme_bw()
+  }
+  save_pca(pca_base(aes(PC1, PC2, color = condition)) +
+             scale_color_manual(values = corona_pal(levels(coords$condition))) +
+             labs(color = "condition"),
+           "pca_condition")
+  # Batch PCA only when every sample has one: an all-NA column would map every
+  # point to NA (the donor groups have no batch).
+  if (!anyNA(coords$batch) && uniqueN(coords$batch) > 1) {
+    save_pca(pca_base(aes(PC1, PC2, color = batch)) + labs(color = "batch"), "pca_batch")
   }
 
-  pca_plot <- ggplot(coords, pca_aes) +
-    geom_point(size = 3, stroke = 0.5) +
-    geom_point(data = coords[flagged == TRUE], color = "red", size = 3, shape = 1) +
-    ggrepel::geom_text_repel(aes(label = sample_id), size = 2.5, show.legend = FALSE) +
-    labs(color = "condition", shape = "batch") +
-    theme_bw()
-  ggsave(file.path(out_dir, "pca.pdf"), pca_plot, width = 7, height = 6, device = "pdf")
-  ggsave(file.path(out_dir, "pca.png"), pca_plot, width = 7, height = 6, dpi = 150)
-
+  # Euclidean sample-to-sample distance on the VST values; the legend spans the
+  # observed min..max (0 = a sample against itself), not a correlation.
   samp_dists <- dist(t(assay(vsd)))
   m <- as.matrix(samp_dists)
-  pheatmap(m, filename = file.path(out_dir, "sample_distance_heatmap.pdf"))
+  cd <- as.data.frame(colData(dds))
+  ann <- data.frame(condition = as.character(cd[rownames(m), "condition"]), row.names = rownames(m))
+  pheatmap(m, filename = file.path(out_dir, "sample_distance_heatmap.pdf"),
+           main = "Sample-distance heatmap", annotation_col = ann)
   grDevices::png(file.path(out_dir, "sample_distance_heatmap.png"), width = 1400, height = 1200, res = 150)
-  pheatmap(m)
+  pheatmap(m, main = "Sample-distance heatmap", annotation_col = ann)
   grDevices::dev.off()
 }
 
@@ -306,7 +333,7 @@ contrast_pca <- function(dds, ref, trt, out_dir) {
 
   pca_plot <- ggplot(coords, aes(PC1, PC2, color = condition)) +
     geom_point(size = 3, stroke = 0.5) +
-    geom_point(data = coords[flagged == TRUE], color = "red", size = 3, shape = 1) +
+    geom_point(data = coords[flagged == TRUE], color = "black", size = 3, shape = 1) +
     ggrepel::geom_text_repel(aes(label = sample_id), size = 2.5, show.legend = FALSE) +
     labs(color = "condition") +
     theme_bw()

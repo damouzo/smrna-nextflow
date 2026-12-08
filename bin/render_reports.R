@@ -42,7 +42,7 @@ render_one <- function(output_file, scope, contrast_id) {
   message(sprintf("[render_reports] wrote %s", file.path(report_dir, output_file)))
 }
 
-render_one("smrna_report.html", "run", "")
+render_one("global_smrna_report.html", "run", "")
 
 con_csv <- file.path(outdir, "run_info/contrasts_validated.csv")
 cids <- character(0)

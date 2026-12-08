@@ -5,7 +5,7 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
 
 ## Start here
 
-1. `reports/smrna_report.html` — the whole run in one page (opens with the
+1. `reports/global_smrna_report.html` — the whole run in one page (opens with the
    run summary; the cross-contrast comparison is a section near the end).
 2. `qc/qc_table.tsv` and `qc/qc_flags.tsv` — per-sample QC. Samples are
    **flagged, never excluded**; flags are advisory.
@@ -24,7 +24,8 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
   `unknown` sequences per sample), `flag_condition_confounds.tsv` (where a flag
   is confounded with a condition level), `composition_by_sample.tsv` and
   `composition_delta.tsv` (mirTrace RNA-type composition), `plots/`, and one
-  subfolder per `norm_group` with that group's `pca.{pdf,png}`, `pca_coords.tsv`
+  subfolder per `norm_group` with that group's `pca_condition.{pdf,png}` and,
+  when every sample has a batch, `pca_batch.{pdf,png}`, plus `pca_coords.tsv`
   and `sample_distance_heatmap.{pdf,png}`.
 - `de/<contrast_id>/` — `de_master.tsv` (every tested miRNA),
   `de_significant.tsv` (`padj < alpha`), `de_significant_lfc1.tsv`
@@ -33,7 +34,7 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
   `plots/{pca,volcano,norm_counts_top}.{pdf,png}`.
 - `de/contrast_comparison/` — cross-contrast Venn/UpSet (`plots/`) and
   membership tables (`tables/contrast_count_<combined|up|down>.tsv`).
-- `reports/` — `smrna_report.html` (run) and one `<contrast_id>.html` per
+- `reports/` — `global_smrna_report.html` (run) and one `<contrast_id>.html` per
   contrast. All self-contained.
 - `biotype/` — optional (`run_biotype`): `biotype_composition.tsv` (per-sample
   percent per RNA class, including `mapped_unannotated`, `multimap_gt_max` and
@@ -57,7 +58,7 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
   `targets_per_mirna.tsv` (targets contributed by each significant miRNA),
   `functional_summary.tsv`, `unmatched_mirnas.tsv` (significant miRNAs with no
   target, split into `not_in_mirtarbase` vs `no_target_at_evidence`),
-  `ora_top_terms.{pdf,png}` and
+  `ora_top_terms_<contrast_id>.{pdf,png}` and
   `<contrast_id>/{targets.tsv, ora_up.tsv, ora_down.tsv}` (GO BP
   over-representation, clusterProfiler).
 

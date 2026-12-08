@@ -194,7 +194,7 @@ overall <- data.table(
   added_3p   = colSums(a3) / colSums(tot)
 )
 ol <- melt(overall, id.vars = "sample_id", variable.name = "category", value.name = "frac")
-ol[, sample_id := factor(sample_id, levels = samples)]
+ol[, sample_id := factor(sample_id, levels = sort(unique(as.character(sample_id))))]
 p <- ggplot(ol, aes(sample_id, frac, fill = category)) + geom_col() + coord_flip() +
   labs(x = NULL, y = "fraction of reads", fill = NULL) + theme_bw()
 ggsave("deliverables/isomir/isomir_fraction_stacked_bar.pdf", p, width = 9, height = 10, device = "pdf")

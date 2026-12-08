@@ -32,6 +32,21 @@ for (p in c(opt$qc_table, opt$read_funnel, opt$samplesheet, opt$contrasts)) {
 }
 set.seed(opt$seed)
 
+# BuenColors "corona" (30 colours), hardcoded to keep BuenColors out of the
+# container dependencies. Recycled only past 30 categories.
+CORONA <- c(
+  "#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f",
+  "#bcbd22", "#17becf", "#ad494a", "#e7ba52", "#8ca252", "#756bb1", "#636363", "#aec7e8",
+  "#ff9896", "#98df8a", "#ffbb78", "#c5b0d5", "#c49c94", "#f7b6d2", "#c7c7c7", "#dbdb8d",
+  "#9edae5", "#e7969c", "#e7cb94", "#c7e9c0", "#de9ed6", "#d9d9d9")
+corona_pal <- function(levels) {
+  levels <- as.character(levels)
+  n <- length(levels)
+  cols <- if (n <= length(CORONA)) CORONA[seq_len(n)] else
+    c(CORONA, grDevices::hcl.colors(n - length(CORONA), "Dark 3"))
+  stats::setNames(cols[seq_len(n)], levels)
+}
+
 qc     <- fread(opt$qc_table)
 funnel <- fread(opt$read_funnel)
 meta   <- fread(opt$samplesheet)
@@ -44,7 +59,7 @@ if (!all(c("sample_id", "top1_unknown_pct", "top1_unknown_seq") %in% names(funne
   stop("read_funnel is missing the expected columns (sample_id, top1_unknown_pct, top1_unknown_seq).", call. = FALSE)
 }
 
-qc[, sample_id := factor(sample_id, levels = sample_id)]
+qc[, sample_id := factor(sample_id, levels = sort(as.character(sample_id)))]
 # Align the funnel to the qc sample order.
 funnel <- funnel[match(as.character(qc$sample_id), funnel$sample_id)]
 if (anyNA(funnel$sample_id)) stop("read_funnel does not cover every qc sample.", call. = FALSE)
@@ -90,6 +105,12 @@ if (length(dom_hit) > 0) {
                   length(dom_hit), paste(sid[dom_hit], collapse = ", ")))
 }
 all_flags <- rbindlist(list(flag_rows, dom_rows), fill = TRUE)
+
+# Two-letter codes so a sample's flag is readable in the QC figures without
+# opening qc_flags.tsv; two letters keep LOW_DEPTH and DOMINANT_SEQ apart.
+flag_abbrev <- c(LOW_MIRNA_FRAC = "LM", HIGH_TRNA_FRAC = "HT", HIGH_RRNA_FRAC = "HR",
+                 LOW_DEPTH = "LD", DOMINANT_SEQ = "DS")
+all_flags[, code := unname(flag_abbrev[as.character(flag)])]
 
 # ------------------------------------------------------------------------
 # Composition per sample and per-contrast delta
@@ -183,19 +204,38 @@ ov <- melt(qc, id.vars = "sample_id",
            measure.vars = c("mirtrace_pct_miRNA", "mirtrace_pct_tRNA", "mirtrace_pct_rRNA",
                             "mirtrace_pct_unknown", "mirna_reads_mirtop"))
 ov[, flagged := sample_id %in% flagged]
-p_overview <- ggplot(ov, aes(sample_id, value, fill = flagged)) +
-  geom_col() +
-  facet_wrap(~ variable, scales = "free_y") +
-  coord_flip() +
-  scale_fill_manual(values = c(`FALSE` = "grey60", `TRUE` = "firebrick")) +
-  labs(x = NULL, y = NULL, fill = "flagged") +
-  theme_bw()
+# Each panel is annotated with the two-letter code of the flag it visualises, so
+# the flag is readable without opening qc_flags.tsv.
+ov_var_flag <- c(mirtrace_pct_miRNA = "LOW_MIRNA_FRAC", mirtrace_pct_tRNA = "HIGH_TRNA_FRAC",
+                 mirtrace_pct_rRNA = "HIGH_RRNA_FRAC", mirna_reads_mirtop = "LOW_DEPTH",
+                 mirtrace_pct_unknown = "DOMINANT_SEQ")
+code_lookup <- function(f) {
+  setNames(all_flags$code[all_flags$flag == f],
+           as.character(all_flags$sample_id[all_flags$flag == f]))
+}
+# One plot per QC feature; the report shows them behind a tabset.
+ov_plots <- lapply(unique(as.character(ov$variable)), function(v) {
+  d <- ov[variable == v]
+  cmap <- code_lookup(ov_var_flag[[v]])
+  d[, code := unname(cmap[as.character(sample_id)])]
+  ggplot(d, aes(sample_id, value, fill = flagged)) +
+    geom_col() +
+    geom_text(data = d[!is.na(code)], aes(x = sample_id, y = value, label = code),
+              hjust = -0.15, size = 2.8, colour = "black") +
+    coord_flip() +
+    scale_fill_manual(values = c(`FALSE` = "grey60", `TRUE` = "firebrick")) +
+    scale_y_continuous(expand = expansion(mult = c(0.02, 0.12))) +
+    labs(x = NULL, y = NULL, fill = "flagged", title = v) +
+    theme_bw()
+})
+names(ov_plots) <- unique(as.character(ov$variable))
 
 comp_long[, sample_id := factor(sample_id, levels = levels(qc$sample_id))]
 comp_long[, category := factor(category, levels = categories)]
 p_stack <- ggplot(comp_long, aes(sample_id, pct, fill = category)) +
   geom_col() +
   coord_flip() +
+  scale_fill_manual(values = corona_pal(categories)) +
   labs(x = NULL, y = "percent of reads", fill = NULL) +
   theme_bw()
 
@@ -211,12 +251,12 @@ qc_frac[, sample_id := factor(sample_id, levels = levels(qc$sample_id))]
 p_frac <- ggplot(qc_frac, aes(sample_id, pct, colour = flagged)) +
   geom_point(size = 2) +
   geom_hline(yintercept = 100 * opt$qc_min_mirna_frac, linetype = "dashed", colour = "grey30") +
-  geom_text(data = qc_frac[dominant == TRUE], aes(x = sample_id, y = pct, label = "D"),
+  geom_text(data = qc_frac[dominant == TRUE], aes(x = sample_id, y = pct, label = "DS"),
             vjust = -0.8, size = 3, colour = "firebrick") +
   coord_flip() +
   scale_colour_manual(values = c(`FALSE` = "grey40", `TRUE` = "firebrick")) +
   labs(x = NULL, y = "% miRNA (mirTrace)", colour = "flagged",
-       caption = "dashed: LOW_MIRNA_FRAC threshold; D: DOMINANT_SEQ annotation") +
+       caption = "dashed: LOW_MIRNA_FRAC threshold; DS: DOMINANT_SEQ annotation") +
   theme_bw()
 
 # ------------------------------------------------------------------------
@@ -257,7 +297,10 @@ write.table(qa, "run_info/qa_report.tsv", sep = "\t", quote = FALSE, row.names =
 # ------------------------------------------------------------------------
 # Figures (PDF + PNG) — after the tables so a plotting problem cannot lose them
 # ------------------------------------------------------------------------
-save_plot(p_overview, "deliverables/qc/plots/qc_overview", width = 9, height = 10)
+for (v in names(ov_plots)) {
+  save_plot(ov_plots[[v]], file.path("deliverables/qc/plots", paste0("qc_overview_", v)),
+            width = 9, height = 8)
+}
 save_plot(p_stack,    "deliverables/qc/plots/composition_stacked_bar", width = 9, height = 10)
 save_plot(p_frac,     "deliverables/qc/plots/mirna_frac_continuous", width = 8, height = 10)
 

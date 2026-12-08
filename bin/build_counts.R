@@ -47,6 +47,21 @@ if (!file.exists(opt$samplesheet)) {
 die <- function(msg) stop(msg, call. = FALSE)
 excl_tags <- trimws(strsplit(opt$isomir_exclude_variants, ",", fixed = TRUE)[[1]])
 
+# BuenColors "corona" (30 colours), hardcoded to keep BuenColors out of the
+# container dependencies and consistent with the other figures.
+CORONA <- c(
+  "#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f",
+  "#bcbd22", "#17becf", "#ad494a", "#e7ba52", "#8ca252", "#756bb1", "#636363", "#aec7e8",
+  "#ff9896", "#98df8a", "#ffbb78", "#c5b0d5", "#c49c94", "#f7b6d2", "#c7c7c7", "#dbdb8d",
+  "#9edae5", "#e7969c", "#e7cb94", "#c7e9c0", "#de9ed6", "#d9d9d9")
+corona_pal <- function(levels) {
+  levels <- as.character(levels)
+  n <- length(levels)
+  cols <- if (n <= length(CORONA)) CORONA[seq_len(n)] else
+    c(CORONA, grDevices::hcl.colors(n - length(CORONA), "Dark 3"))
+  stats::setNames(cols[seq_len(n)], levels)
+}
+
 nfcore_dir    <- opt$nfcore_dir
 joined_tsv    <- file.path(nfcore_dir, "mirna_quant/mirtop/joined_samples_mirtop.tsv")
 mature_csv    <- file.path(nfcore_dir, "mirna_quant/edger_qc/mature_counts.csv")
@@ -313,13 +328,20 @@ len_dt[, length := as.integer(length)]
 len_dt[, frac := reads / sum(reads), by = sample_id]
 mean_len <- len_dt[, .(frac = mean(frac)), by = length]
 
+# Individual samples are coloured by norm_group so a group that departs from the
+# rest is visible; the red mean is drawn last (on top) and stays dominant.
+len_dt <- merge(len_dt, meta[, .(sample_id, norm_group)], by = "sample_id", all.x = TRUE)
+if (anyNA(len_dt$norm_group)) die("read length: some samples are missing from the samplesheet.")
+len_dt[, norm_group := factor(norm_group)]
+
 dir.create("deliverables/qc/plots", recursive = TRUE, showWarnings = FALSE)
-p_len <- ggplot(len_dt, aes(length, frac, group = sample_id)) +
-  geom_line(alpha = 0.12, colour = "grey40") +
+p_len <- ggplot(len_dt, aes(length, frac, group = sample_id, colour = norm_group)) +
+  geom_line(alpha = 0.25, linewidth = 0.3) +
   geom_line(data = mean_len, aes(length, frac), inherit.aes = FALSE,
-            colour = "firebrick", linewidth = 1) +
+            colour = "firebrick", linewidth = 1.1) +
+  scale_colour_manual(values = corona_pal(levels(len_dt$norm_group))) +
   coord_cartesian(xlim = c(0, 60)) +
-  labs(x = "read length (nt)", y = "fraction of reads",
+  labs(x = "read length (nt)", y = "fraction of reads", colour = "norm_group",
        title = "Read length distribution (mirTrace)") +
   theme_bw()
 ggsave("deliverables/qc/plots/read_length_distribution.pdf", p_len, width = 7, height = 5, device = "pdf")

@@ -246,15 +246,22 @@ fwrite(functional_summary, "deliverables/functional/functional_summary.tsv", sep
 
 if (length(fig_rows) > 0) {
   fr <- rbindlist(fig_rows)
-  fr[, label := sprintf("%s (%s)", term, direction)]
-  fr[, label := factor(label, levels = rev(unique(label[order(contrast_id, direction, p_adjust)])))]
-  p <- ggplot(fr, aes(-log10(p_adjust), label, fill = direction)) +
-    geom_col() +
-    facet_wrap(~ contrast_id, scales = "free_y") +
-    labs(x = "-log10(p.adjust)", y = NULL, fill = NULL) +
-    theme_bw()
-  ggsave("deliverables/functional/ora_top_terms.pdf", p, width = 10, height = 8, device = "pdf")
-  ggsave("deliverables/functional/ora_top_terms.png", p, width = 10, height = 8, dpi = 150)
+  # One figure per contrast so the report can show them behind a tabset
+  # instead of a single, cramped facet.
+  for (cid in unique(fr$contrast_id)) {
+    sub <- fr[contrast_id == cid]
+    sub[, label := sprintf("%s (%s)", term, direction)]
+    sub[, label := factor(label, levels = rev(unique(label[order(direction, p_adjust)])))]
+    p <- ggplot(sub, aes(-log10(p_adjust), label, fill = direction)) +
+      geom_col() +
+      labs(x = "-log10(p.adjust)", y = NULL, fill = NULL,
+           title = sprintf("Top GO BP terms - %s", cid)) +
+      theme_bw()
+    ggsave(file.path("deliverables/functional", paste0("ora_top_terms_", cid, ".pdf")),
+           p, width = 10, height = 6, device = "pdf")
+    ggsave(file.path("deliverables/functional", paste0("ora_top_terms_", cid, ".png")),
+           p, width = 10, height = 6, dpi = 150)
+  }
 }
 
 message(sprintf("functional ok: evidence '%s', %d contrasts, %d target rows, %d unmatched, %d summary rows.",

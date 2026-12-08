@@ -111,8 +111,8 @@ results/
 │   ├── isomir/        optional (run_isomir): isomir_profile_by_sample.tsv, isomir_counts.tsv,
 │   │                  isomir_summary.tsv, de_isomir/<contrast>/, delta_5p_shift_*.tsv, figures
 │   ├── functional/    optional (run_functional): targets.tsv, functional_summary.tsv,
-│   │                  unmatched_mirnas.tsv, <contrast>/{targets,ora_up,ora_down}.tsv, ora_top_terms.*
-│   └── reports/       smrna_report.html, one <contrast_id>.html per contrast
+│   │                  unmatched_mirnas.tsv, <contrast>/{targets,ora_up,ora_down}.tsv, ora_top_terms_<contrast>.*
+│   └── reports/       global_smrna_report.html, one <contrast_id>.html per contrast
 ├── raw/               native dumps for internal audit
 │   ├── counts/        counts_mature.tsv, isomir_filtered.tsv.gz
 │   ├── deseq2/        dds.rds, size_factors, filtered_counts, sensitivity runs

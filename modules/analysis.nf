@@ -35,8 +35,8 @@ process QC_COMPOSITION {
     path 'deliverables/qc/flagged_samples.txt',       emit: flagged_samples
     path 'deliverables/qc/read_funnel.tsv',           emit: read_funnel
     path 'deliverables/qc/flag_condition_confounds.tsv', emit: flag_condition_confounds
-    path 'deliverables/qc/plots/qc_overview.pdf',     emit: qc_overview_pdf
-    path 'deliverables/qc/plots/qc_overview.png',     emit: qc_overview_png
+    path 'deliverables/qc/plots/qc_overview_*.pdf',   emit: qc_overview_pdf, arity: '0..*'
+    path 'deliverables/qc/plots/qc_overview_*.png',   emit: qc_overview_png, arity: '0..*'
     path 'deliverables/qc/plots/mirna_frac_continuous.pdf', emit: mirna_frac_pdf
     path 'deliverables/qc/plots/mirna_frac_continuous.png', emit: mirna_frac_png
     path 'deliverables/qc/composition_by_sample.tsv', emit: composition_by_sample

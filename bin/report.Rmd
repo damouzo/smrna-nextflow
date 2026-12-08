@@ -44,6 +44,12 @@ par_val <- function(k, default = "NA") {
   as.character(par_tab$value[par_tab$parameter == k][1])
 }
 
+# run_manifest date is ISO; the report shows dd-mm-yyyy only.
+fmt_date <- function(x) {
+  d <- suppressWarnings(as.Date(substr(x, 1, 10)))
+  if (is.na(d)) x else format(d, "%d-%m-%Y")
+}
+
 # Embed a published figure as base64 so the HTML is self-contained even when
 # the pipeline outdir path is absolute. A phase-1 (required) figure that is
 # missing aborts the render; an optional-module figure only leaves a marker.
@@ -67,7 +73,7 @@ show_dt <- function(df, caption = NULL) {
   # through knit_print so the DataTable is embedded in the report.
   cat(as.character(knitr::knit_print(datatable(
     df, rownames = FALSE, caption = caption,
-    options = list(pageLength = 15, scrollX = TRUE, autoWidth = TRUE)))))
+    options = list(pageLength = 25, scrollX = TRUE, autoWidth = TRUE)))))
   invisible(NULL)
 }
 
@@ -76,6 +82,12 @@ verbatim <- function(lines) {
   cat(lines, sep = "\n")
   cat("\n```\n\n")
 }
+
+# Collapsible block for the appendix; content between the tags is parsed as
+# markdown (blank lines around it end the raw HTML blocks). ontoggle fires a
+# resize so DataTables inside a closed block recompute their column widths.
+open_details  <- function(label) cat(sprintf("<details ontoggle=\"window.dispatchEvent(new Event('resize'))\">\n<summary><b>%s</b></summary>\n\n", label))
+close_details <- function() cat("\n</details>\n\n")
 ```
 
 ```{r}
@@ -89,18 +101,9 @@ manifest_val <- function(k, default = "NA") {
 
 ```{r, echo=FALSE, results='asis'}
 if (identical(scope, "run")) {
-  cat(sprintf("\n`run_date`: **%s** &nbsp;|&nbsp; `outdir`: `%s`\n\n",
-              manifest_val("run_date"), manifest_val("outdir")))
-  if (!is.na(manifest_val("nfcore_version", NA))) {
-    cat(sprintf("nf-core/smrnaseq: **%s** &nbsp;|&nbsp; Nextflow: **%s**\n",
-                manifest_val("nfcore_version"), manifest_val("nextflow_version")))
-  }
-  cat(sprintf("smrna-nextflow: **%s** (commit `%s`) &nbsp;|&nbsp; container: `%s`\n\n",
-              manifest_val("pipeline_version"), manifest_val("pipeline_commit"),
-              manifest_val("container")))
+  cat(sprintf("\nRun date: %s\n\n", fmt_date(manifest_val("run_date"))))
 } else {
-  cat(sprintf("\nContrast: **%s** &nbsp;|&nbsp; `run_date`: **%s**\n\n",
-              cid, manifest_val("run_date")))
+  cat(sprintf("\nContrast: %s | Run date: %s\n\n", cid, fmt_date(manifest_val("run_date"))))
 }
 ```
 
@@ -132,7 +135,7 @@ if (!is.na(top_cid)) {
   cat(sprintf("The contrast with the most significant miRNAs (padj < %s) is **%s** (%s). ",
               thr_val("alpha"), top_cid, top_hits))
 }
-cat("Composition varies strongly between samples, so read the Composition and PCA sections before interpreting hits. DE by class, isomiRs and functional enrichment are **exploratory**.\n\n")
+cat("Composition varies strongly between samples, so read the Composition and PCA sections before interpreting hits. Per-contrast results, volcanos and top tables are in the **Differential expression** section; DE by class, isomiRs and functional enrichment are **exploratory**.\n\n")
 
 cat(sprintf("- Samples analysed: **%s**\n", ifelse(is.na(n_samples), "NA", n_samples)))
 cat(sprintf("- Contrasts: **%d** (%s)\n\n", n_contrasts, paste(main_cids, collapse = ", ")))
@@ -141,14 +144,9 @@ show_dt(main_summary, "Per-contrast DE summary (main run)")
 ```
 
 ```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
-cat("\n# Audit\n\n")
-audit <- rdir("audit.md")
-if (file.exists(audit)) verbatim(readLines(audit, warn = FALSE)) else cat("_(audit.md missing)_\n\n")
-```
-
-```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
 cat("\n# QC and flags\n\n")
-cat(sprintf("Samples are **flag**ged, never excluded from `main`. `flagged_samples.txt` holds the exclusion-relevant flags (LOW_MIRNA_FRAC, HIGH_TRNA_FRAC, HIGH_RRNA_FRAC, LOW_DEPTH); `sens_no_flagged` re-runs each group after dropping every flagged sample. `DOMINANT_SEQ` is an annotation (the most abundant `unknown` sequence exceeds %s of the passed reads) and never excludes a sample. Flags are annotations, not exclusions.\n\n", thr_val("qc_max_dominant_frac")))
+cat(sprintf("Samples are **flag**ged, never excluded from `main`. `flagged_samples.txt` holds the exclusion-relevant flags (LOW_MIRNA_FRAC, HIGH_TRNA_FRAC, HIGH_RRNA_FRAC, LOW_DEPTH); `sens_no_flagged` re-runs each group after dropping every flagged sample. `DOMINANT_SEQ` is an annotation (the most abundant `unknown` sequence exceeds %s of the passed reads) and never excludes a sample. Flags are annotations, not exclusions: a flagged sample is still counted everywhere in `main`.\n\n", thr_val("qc_max_dominant_frac")))
+cat("Thresholds are conservative pipeline defaults, not a published standard; the values are listed in the appendix and are configurable in `nextflow.config`.\n\n")
 
 qc_table <- read_tsv(ddir("qc", "qc_table.tsv"))
 qc_flags <- read_tsv(ddir("qc", "qc_flags.tsv"))
@@ -156,11 +154,8 @@ qa       <- read_tsv(rdir("qa_report.tsv"))
 
 show_dt(qc_table, "Per-sample QC")
 show_dt(qc_flags, "Flags (DOMINANT_SEQ is an annotation)")
-```
 
-```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
-cat("\n## Read funnel / QC transparency\n\n")
-cat("The funnel is generated by code with `assert` checks, so impossible rows (a later count exceeding an earlier one) fail the run instead of being published.\n\n")
+cat("\nThe read funnel is generated by code with `assert` checks, so impossible rows (a later count exceeding an earlier one) fail the run instead of being published.\n\n")
 show_dt(read_tsv(ddir("qc", "read_funnel.tsv")), "Read funnel (per sample)")
 show_dt(read_tsv(ddir("qc", "top_unknown_sequences.tsv")), "Top 5 unknown sequences per sample")
 
@@ -172,39 +167,50 @@ if (!is.null(conf) && nrow(conf) > 0) {
 ```
 
 ```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
+cat("\n## QC overview {.tabset .tabset-pills}\n\n")
+cat("Bars are coloured by whether the sample carries any exclusion flag (red = flagged). Each panel is labelled with the two-letter code of the flag it visualises: `LM` LOW_MIRNA_FRAC, `HT` HIGH_TRNA_FRAC, `HR` HIGH_RRNA_FRAC, `LD` LOW_DEPTH, `DS` DOMINANT_SEQ (annotation only).\n\n")
+qc_ov_vars <- c("mirtrace_pct_miRNA", "mirtrace_pct_tRNA", "mirtrace_pct_rRNA",
+                "mirtrace_pct_unknown", "mirna_reads_mirtop")
+for (v in qc_ov_vars) {
+  cat(sprintf("\n### %s\n\n", v))
+  img(ddir("qc", "plots", paste0("qc_overview_", v, ".png")), required = TRUE)
+}
+```
+
+```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
 cat("\n## miRNA fraction and read length\n\n")
+cat("Read-length lines are individual samples, coloured by `norm_group`; the red line is the mean per-length fraction across samples.\n\n")
 img(ddir("qc", "plots", "mirna_frac_continuous.png"), required = TRUE)
 img(ddir("qc", "plots", "read_length_distribution.png"), required = TRUE)
 ```
 
 ```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
-cat("\n## QC overview\n\n")
-img(ddir("qc", "plots", "qc_overview.png"), required = TRUE)
-```
-
-```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
-cat("\n# Composition\n\n")
-cat("Read composition by RNA class from mirTrace (miRNA and the mirTrace classes). Full biotype annotation (snoRNA, snRNA, tRNA, ...) is in the **Biotype** section when `run_biotype` is set.\n\n")
-show_dt(read_tsv(ddir("qc", "composition_by_sample.tsv")), "Composition per sample")
-show_dt(read_tsv(ddir("qc", "composition_delta.tsv")), "Per-contrast composition delta")
+cat("\n## mirTrace RNA-class composition (QC)\n\n")
+cat("mirTrace labels each collapsed sequence as miRNA/tRNA/rRNA/artifact/unknown. These are QC labels, not the composition used for interpretation; see the **Composition** section (biotype module).\n\n")
+show_dt(read_tsv(ddir("qc", "composition_by_sample.tsv")), "mirTrace composition per sample")
+show_dt(read_tsv(ddir("qc", "composition_delta.tsv")), "Per-contrast mirTrace composition delta")
 img(ddir("qc", "plots", "composition_stacked_bar.png"), required = TRUE)
 ```
 
 ```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
 bio_dir <- ddir("biotype")
-cat("\n# Biotype\n\n")
+cat("\n# Composition\n\n")
 if (!dir.exists(bio_dir)) {
   cat("_(biotype module not run)_\n\n")
 } else {
-  cat("Full RNA-class assignment of the collapsed reads: genome alignment with bowtie1 followed by intersection with the RNAcentral ncRNA coordinates and Ensembl genes. Each read goes to the highest-priority overlapped class; `mapped_unannotated` (aligned, outside the annotated classes) and `unmapped` are explicit. Percentages are relative to each sample's total reads.\n\n")
-  show_dt(read_tsv(file.path(bio_dir, "biotype_composition.tsv")), "Biotype composition per sample (percent)")
-  show_dt(read_tsv(file.path(bio_dir, "composition_delta.tsv")), "Per-contrast biotype delta (percentage points)")
-  show_dt(read_tsv(file.path(bio_dir, "biotype_comparison.tsv")), "Biotype vs phase 1 (miRNA vs mirtop; tRNA/rRNA vs mirTrace). Counts and % of the mirTrace-passed total")
+  cat("Composition by RNA class from the biotype module: genome alignment with bowtie1 followed by intersection with the RNAcentral ncRNA coordinates and Ensembl genes. It classifies every read and sums to 100 %; each read goes to the highest-priority overlapped class, and `mapped_unannotated` (aligned, outside the annotated classes), `multimap_gt_max` and `unmapped` are explicit. Percentages are relative to each sample's reads.\n\n")
+  show_dt(read_tsv(file.path(bio_dir, "biotype_composition.tsv")), "Composition per sample (percent)")
+  show_dt(read_tsv(file.path(bio_dir, "composition_delta.tsv")), "Per-contrast composition delta (percentage points)")
+
+  cat("\n## Stacked composition {.tabset .tabset-pills}\n\n")
+  cat("\n### per sample, percent\n\n"); img(file.path(bio_dir, "composition_stacked_bar_by_sample_pct.png"))
+  cat("\n### group mean, percent\n\n"); img(file.path(bio_dir, "composition_stacked_bar_by_group_pct.png"))
+  cat("\n### per sample, counts\n\n"); img(file.path(bio_dir, "composition_stacked_bar_by_sample_counts.png"))
+  cat("\n### group mean, counts\n\n"); img(file.path(bio_dir, "composition_stacked_bar_by_group_counts.png"))
+
   cat("\n## Top 'unknown' sequences, labelled with the biotype class\n\n")
-  cat("The mirTrace `unknown` sequences are re-checked against the biotype assignment: many are real miRNA/rRNA variants (a 5.8S rRNA 5' end, a 3'-tailed miR-143-3p), not junk.\n\n")
+  cat("Top 5 mirTrace `unknown` sequences per sample, labelled with the class the biotype module assigns to the read carrying that sequence (bowtie1 alignment + RNAcentral/Ensembl); rank and % of passed reads come from the mirTrace QC step.\n\n")
   show_dt(read_tsv(file.path(bio_dir, "top_unknown_annotated.tsv")), "Top unknown sequences with the biotype class")
-  cat("\n## Stacked composition\n\n")
-  img(file.path(bio_dir, "composition_stacked_bar.png"))
 
   de_dir <- file.path(bio_dir, "de")
   if (dir.exists(de_dir)) {
@@ -227,17 +233,36 @@ if (!dir.exists(bio_dir)) {
 ```
 
 ```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
-cat("\n# PCA and sample distances\n\n")
+cat("\n# PCA and sample-distance heatmaps\n\n")
+cat(sprintf("PCA on the VST of the top **%s** most variable miRNAs. Each tab is a sample group; within a group the points are coloured by `condition` (corona palette) or by `batch` when every sample has one. Black rings mark flagged samples. The heatmaps below are Euclidean sample-to-sample distances on the same VST values (0 = a sample against itself).\n\n", thr_val("n_top_var")))
+
 qc_dir <- ddir("qc")
 groups <- if (dir.exists(qc_dir)) basename(list.dirs(qc_dir, recursive = FALSE)) else character(0)
 groups <- setdiff(groups, c("plots", basename(qc_dir)))
+groups <- sort(groups)
+if ("all" %in% groups) groups <- c("all", setdiff(groups, "all"))
+
 if (length(groups) == 0) {
   cat("_(no per-group PCA found)_\n\n")
 } else {
+  cat("\n## PCA {.tabset .tabset-pills}\n\n")
   for (g in groups) {
-    cat(sprintf("\n## %s\n\n", g))
-    img(ddir("qc", g, "pca.png"), required = TRUE)
+    cat(sprintf("\n### %s {.tabset .tabset-pills}\n\n", g))
+    cat("\n#### condition\n\n"); img(ddir("qc", g, "pca_condition.png"), required = TRUE)
+    if (file.exists(ddir("qc", g, "pca_batch.png"))) {
+      cat("\n#### batch\n\n"); img(ddir("qc", g, "pca_batch.png"))
+    }
+  }
+
+  cat("\n## Sample-distance heatmaps {.tabset .tabset-pills}\n\n")
+  for (g in groups) {
+    cat(sprintf("\n### %s\n\n", g))
     img(ddir("qc", g, "sample_distance_heatmap.png"), required = TRUE)
+  }
+
+  cat("\n## PCA coordinates {.tabset .tabset-pills}\n\n")
+  for (g in groups) {
+    cat(sprintf("\n### %s\n\n", g))
     show_dt(read_tsv(ddir("qc", g, "pca_coords.tsv")), sprintf("%s PCA coordinates", g))
   }
 }
@@ -245,9 +270,8 @@ if (length(groups) == 0) {
 
 ```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
 cat("\n# Differential expression\n\n")
+cat("Results below use the **`main` model: every sample in the group, flagged samples included**. The sensitivity runs (`sens_*`) re-fit the same model after a single change and appear only as the `concordance` check; they are a robustness check, not an alternative result.\n\n")
 show_dt(read_tsv(ddir("de", "concordance.tsv")), "Concordance: main vs each sensitivity")
-cat("\n## Normalization\n\n")
-img(ddir("qc", "plots", "size_factor_vs_depth.png"), required = TRUE)
 
 de_summary <- read_tsv(ddir("de", "de_summary.tsv"))
 main_cids <- if (!is.null(de_summary)) sort(unique(de_summary$contrast_id[de_summary$run == "main"])) else character(0)
@@ -276,7 +300,7 @@ sample_tbl <- function(cid) {
   d[]
 }
 
-cat("\n## Significant miRNAs per contrast {.tabset .tabset-pills}\n\n")
+cat("\n## Volcanos {.tabset .tabset-pills}\n\n")
 if (length(main_cids) == 0) {
   cat("_(no contrasts)_\n\n")
 } else {
@@ -287,9 +311,24 @@ if (length(main_cids) == 0) {
     if (file.exists(ddir("de", c, "plots", "norm_counts_top.png"))) {
       cat("\n**Normalized counts of the top DE miRNAs** (shows a hit driven by a single sample).\n\n")
       img(ddir("de", c, "plots", "norm_counts_top.png"))
+      show_dt(read_tsv(ddir("de", c, "norm_counts_top.tsv")),
+              sprintf("%s: normalized counts of the top DE miRNAs", c))
     }
-    show_dt(read_tsv(ddir("de", c, "norm_counts_top.tsv")),
-            sprintf("%s: normalized counts of the top DE miRNAs", c))
+  }
+}
+
+cat("\n## miRNAs significant DE table {.tabset .tabset-pills}\n\n")
+if (length(main_cids) == 0) {
+  cat("_(no contrasts)_\n\n")
+} else {
+  for (c in main_cids) {
+    cat(sprintf("\n### %s {.tabset .tabset-pills}\n\n", c))
+    cat("\n#### de_master\n\n")
+    show_dt(read_tsv(ddir("de", c, "de_master.tsv")), sprintf("%s: every tested miRNA", c))
+    cat("\n#### de_significant\n\n")
+    show_dt(read_tsv(ddir("de", c, "de_significant.tsv")),
+            sprintf("%s: padj < %s", c, thr_val("alpha")))
+    cat(sprintf("\n#### padj < %s & |log2FC_shrunk| > %s\n\n", thr_val("alpha"), thr_val("lfc_flag")))
     show_dt(read_tsv(ddir("de", c, "de_significant_lfc1.tsv")),
             sprintf("%s: padj < %s and |log2FC_shrunk| > %s", c, thr_val("alpha"), thr_val("lfc_flag")))
   }
@@ -306,15 +345,18 @@ if (!dir.exists(cc)) {
   venn_ok  <- !is.na(venn_max) && n_contrasts <= venn_max
   cat(sprintf("Membership of DE miRNAs across contrasts. `combined` is direction-agnostic (padj < alpha); `up`/`down` use padj < alpha and |log2FC_shrunk| > lfc_flag. A `NA` cell means the miRNA was not tested in that contrast (absent from `de_master`); an empty cell means tested but not significant. The Venn needs at most %s contrasts; with %d it is omitted and the UpSet is the view.\n\n",
               thr_val("venn_max"), n_contrasts))
-  render_block <- function(name) {
-    cat(sprintf("\n## %s {.tabset .tabset-pills}\n\n", name))
-    cat("\n### UpSet\n\n"); img(file.path(cc, "plots", "upset", paste0(name, ".png")))
-    if (venn_ok) { cat("\n### Venn\n\n"); img(file.path(cc, "plots", "venn", paste0(name, ".png"))) }
-    cat("\n### Table\n\n"); show_dt(read_tsv(file.path(cc, "tables", paste0("contrast_count_", name, ".tsv"))), name)
+  cc_views <- list(
+    combined = sprintf("combined - padj &lt; %s", thr_val("alpha")),
+    up       = sprintf("up - padj &lt; %s &amp; log2FC &gt; %s", thr_val("alpha"), thr_val("lfc_flag")),
+    down     = sprintf("down - padj &lt; %s &amp; log2FC &lt; -%s", thr_val("alpha"), thr_val("lfc_flag"))
+  )
+  cat("\n## Comparison {.tabset .tabset-pills}\n\n")
+  for (vname in names(cc_views)) {
+    cat(sprintf("\n### %s {.tabset .tabset-pills}\n\n", cc_views[[vname]]))
+    cat("\n#### UpSet\n\n"); img(file.path(cc, "plots", "upset", paste0(vname, ".png")))
+    if (venn_ok) { cat("\n#### Venn\n\n"); img(file.path(cc, "plots", "venn", paste0(vname, ".png"))) }
+    cat("\n#### Table\n\n"); show_dt(read_tsv(file.path(cc, "tables", paste0("contrast_count_", vname, ".tsv"))), vname)
   }
-  render_block("combined")
-  render_block("up")
-  render_block("down")
 }
 ```
 
@@ -322,52 +364,67 @@ if (!dir.exists(cc)) {
 cat("\n# isomiRs\n\n")
 iso <- ddir("isomir")
 if (dir.exists(iso)) {
-  cat("**Exploratory.** IsomiR profiles depend on a clean 3' end and on the isomiR filter; treat shifts and tails as indicative.\n\n")
-  f <- list.files(iso, pattern = "\\.png$", full.names = TRUE)
+  cat(sprintf("**Exploratory.** IsomiR profiles per miRNA/sample from the collapsed reads: canonical vs 5' shifted, 3' shifted and 3' added variants (weighted 1/k, miRNAs with < %s reads dropped). Shifts and tails are indicative; treat them with caution.\n\n", thr_val("isomir_min_reads")))
+  f <- list.files(iso, pattern = "^isomir_fraction_stacked_bar\\.png$", full.names = TRUE)
   if (length(f) == 0) cat("_(no isomiR figure)_\n\n") else for (p in f) img(p)
   show_dt(read_tsv(file.path(iso, "isomir_summary.tsv")))
 } else {
   cat("_(isomiR module not run)_\n\n")
 }
+```
 
+```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
 cat("\n# Functional enrichment\n\n")
 fun <- ddir("functional")
 if (dir.exists(fun)) {
   cat(sprintf("**Exploratory.** Targets use miRTarBase evidence '%s'. Validated targets concentrate on a few well-studied miRNAs (e.g. miR-21 has hundreds, most miRNAs none), so the enrichment reflects those few miRNAs. `n_go_terms_sig` counts terms with p.adjust < %s; a direction is omitted when it has too few validated targets. `unmatched_mirnas.tsv` separates a name absent from miRTarBase (possible miRBase-version mismatch) from a name present but with no target at this evidence level.\n\n",
               par_val("mirtarbase_evidence"), thr_val("alpha")))
-  f <- list.files(fun, pattern = "\\.png$", full.names = TRUE)
-  if (length(f) == 0) cat("_(no functional figure: no significant terms)_\n\n") else for (p in f) img(p)
+  f <- list.files(fun, pattern = "^ora_top_terms_.*\\.png$", full.names = TRUE)
+  if (length(f) == 0) {
+    cat("_(no functional figure: no significant terms)_\n\n")
+  } else {
+    cat("\n## Top GO BP terms {.tabset .tabset-pills}\n\n")
+    for (p in f) {
+      lab <- sub("\\.png$", "", sub("^ora_top_terms_", "", basename(p)))
+      cat(sprintf("\n### %s\n\n", lab))
+      img(p)
+    }
+  }
+  cat("\n## Summary tables\n\n")
   show_dt(read_tsv(file.path(fun, "functional_summary.tsv")), "Per-contrast enrichment summary")
   show_dt(read_tsv(file.path(fun, "targets_per_mirna.tsv")), "Targets per contributing miRNA")
   show_dt(read_tsv(file.path(fun, "unmatched_mirnas.tsv")), "Significant miRNAs without a target (by reason)")
 } else {
   cat("_(functional module not run)_\n\n")
 }
+```
 
-cat("\n# Read probes\n\n")
+```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
 pr <- ddir("probes")
 if (dir.exists(pr)) {
+  cat("\n# Read probes\n\n")
   show_dt(read_tsv(file.path(pr, "probe_summary.tsv")))
   show_dt(read_tsv(file.path(pr, "probe_hits.tsv")))
-} else {
-  cat("_(probe module not run)_\n\n")
 }
 ```
 
 ```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
-cat("\n# Methods and thresholds\n\n")
+cat("\n# Appendix\n\n")
+
+open_details("Methods and thresholds")
 show_dt(read_tsv(rdir("deseq2_fit_summary.tsv")), "DESeq2 fit summary (per group, run and contrast)")
 show_dt(read_tsv(rdir("params_used.tsv")), "Parameters used")
 show_dt(read_tsv(rdir("thresholds_used.tsv")), "Thresholds used")
 show_dt(read_tsv(rdir("software_versions.tsv")), "Software versions")
 
-cat("\n## Methods\n\n")
-cat(sprintf("**Counting.** miRNA counts come from `%s`. Reads assigned to more than one miRNA are split 1/k across them. IsomiRs are filtered before DE: 5' shift up to %s nt, 3' shift up to %s nt, minimum length %s nt, and the variants `%s` are excluded.\n\n",
+cat(sprintf("\n**Counting.** miRNA counts come from `%s`. Reads assigned to more than one miRNA are split 1/k across them. IsomiRs are filtered before DE: 5' shift up to %s nt, 3' shift up to %s nt, minimum length %s nt, and the variants `%s` are excluded.\n\n",
             par_val("count_source"), thr_val("isomir_max_shift_5p"), thr_val("isomir_max_shift_3p"),
             thr_val("isomir_min_len"), par_val("isomir_exclude_variants")))
 cat(sprintf("**Differential expression.** DESeq2 on miRNA counts, one model per norm_group. The design is `~ batch + condition` when the batch column is estimable for the group, otherwise `~ condition`. Features are kept with >= %s CPM in at least the smallest level size and total count >= %s. log2FC is shrunk with `%s`. A miRNA is significant at padj < %s; `sig_lfc1` adds |log2FC_shrunk| > %s.\n\n",
             thr_val("min_cpm"), thr_val("min_total_count"), thr_val("shrink_type"),
             thr_val("alpha"), thr_val("lfc_flag")))
+
+cat("**Per-class DE.** Each RNA class runs its own DESeq2 model on that class's own counts (features = merged loci); classes are not pooled into a single model.\n\n")
 
 if (dir.exists(ddir("biotype"))) {
   cat(sprintf("**Biotype annotation.** Reads are aligned with bowtie1 (%s mismatches, up to %s alignments) and intersected with the annotation (bedtools, same strand, overlap >= %s). The annotation is merged within each class, so a read overlaps at most one interval per class; each read is assigned to the highest-priority class it overlaps, in this order: %s. `mapped_unannotated`, `multimap_gt_max` and `unmapped` are reported separately.\n\n",
@@ -380,16 +437,34 @@ if (dir.exists(ddir("functional"))) {
               par_val("mirtarbase_evidence"), thr_val("min_sig_mirnas"), thr_val("min_target_genes")))
 }
 
-cat("\n# Limitations\n\n")
+if (dir.exists(ddir("isomir"))) {
+  cat("**isomiRs.** Profiles come from the mirtop `iso_*` tags; the 3' end is sensitive to adapter trimming, so 3' shifts and tails are exploratory.\n\n")
+}
+close_details()
+
+if (dir.exists(ddir("biotype"))) {
+  open_details("Composition vs phase-1 estimates")
+  cat("Biotype composition (biotype module) next to the phase-1 estimates: miRNA vs mirtop, tRNA/rRNA vs mirTrace. Counts and percent of the mirTrace-passed total.\n\n")
+  show_dt(read_tsv(file.path(ddir("biotype"), "biotype_comparison.tsv")), "Biotype vs phase 1")
+  close_details()
+}
+
+open_details("Limitations")
 cat("- Sequencing/ligation bias: miRNA abundance is not proportional to molecules; 5'/3' modifications and adapter ligation bias affect the counts.\n")
 cat("- No spike-ins were used, so absolute abundance cannot be calibrated.\n")
 cat("- Samples mix cell types and conditions (donor MNC vs cell lines), and composition varies strongly between samples; a DE hit can reflect composition, not regulation.\n")
-cat("- The `unknown` fraction relies on mirTrace's internal reference; sequences called `unknown` can be real RNA (see the Biotype section when `run_biotype` is set).\n")
+cat("- The `unknown` fraction relies on mirTrace's internal reference; sequences called `unknown` can be real RNA (see the Composition section when `run_biotype` is set).\n")
 cat(sprintf("- DE is DESeq2 on miRNA counts (`%s`); the design is chosen per group (`~ batch + condition` when estimable, else `~ condition`).\n", par_val("count_source")))
 cat("- `sens_condition` (cell-line groups with a usable batch) is the contrast without the batch term, for comparison.\n")
-cat("- Composition is mirTrace RNA classes; full biotype annotation (genome alignment) is in the Biotype section when `run_biotype` is set.\n")
+cat("- The mirTrace RNA-class composition is QC; the composition used for interpretation is the biotype module (see the Composition section).\n")
 cat("- Samples are flagged per QC but never dropped from `main`.\n")
 cat("- DE by class, isomiRs and functional enrichment are exploratory; identifiers and terms are not curated for a wet-lab decision.\n")
+close_details()
+
+open_details("Audit")
+audit <- rdir("audit.md")
+if (file.exists(audit)) verbatim(readLines(audit, warn = FALSE)) else cat("_(audit.md missing)_\n\n")
+close_details()
 ```
 
 ```{r, eval = identical(scope, "contrast"), echo=FALSE, results='asis'}
@@ -474,4 +549,14 @@ show_dt(read_tsv(rdir("thresholds_used.tsv")), "Thresholds used")
 
 ```{r, echo=FALSE, results='asis'}
 cat(sprintf("\n---\n_Report generated %s._\n", format(Sys.time(), "%Y-%m-%d %H:%M")))
+```
+
+```{r, echo=FALSE, results='asis'}
+# DataTables inside a tab or a collapsed block are laid out at zero width until
+# shown; nudge them to re-measure when the container becomes visible.
+cat('<script>
+document.addEventListener("shown.bs.tab", function () { window.dispatchEvent(new Event("resize")); });
+document.addEventListener("shown.bs.collapse", function () { window.dispatchEvent(new Event("resize")); });
+</script>
+')
 ```
