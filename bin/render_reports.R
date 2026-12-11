@@ -1,6 +1,7 @@
 #!/usr/bin/env Rscript
-# Render the run report and one report per contrast from a single template.
-# The template takes a scope parameter: "run" (whole run) or "contrast".
+# Render the run report from a single template. Per-contrast reports are disabled
+# for now (they added little over the run report); the template still supports the
+# "contrast" scope, so re-enabling is a loop over contrasts_validated.csv.
 
 suppressPackageStartupMessages({
   library(optparse)
@@ -13,7 +14,7 @@ option_list <- list(
               help = "output directory, relative to the task work dir [optional]")
 )
 opt <- parse_args(OptionParser(option_list = option_list,
-                               description = "Render run and per-contrast reports."))
+                               description = "Render the run report."))
 
 for (a in c("template", "outdir")) {
   if (is.null(opt[[a]]) || !nzchar(opt[[a]])) {
@@ -44,14 +45,4 @@ render_one <- function(output_file, scope, contrast_id) {
 
 render_one("global_smrna_report.html", "run", "")
 
-con_csv <- file.path(outdir, "run_info/contrasts_validated.csv")
-cids <- character(0)
-if (file.exists(con_csv)) {
-  con <- utils::read.csv(con_csv, stringsAsFactors = FALSE, check.names = FALSE)
-  if ("contrast_id" %in% names(con)) cids <- as.character(con$contrast_id)
-}
-for (cid in cids) {
-  render_one(paste0(cid, ".html"), "contrast", cid)
-}
-
-message(sprintf("render_reports ok: 1 run report + %d contrast report(s).", length(cids)))
+message("render_reports ok: 1 run report.")

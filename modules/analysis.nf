@@ -3,8 +3,9 @@
  */
 
 /*
- * QC flags and mirTrace composition (qc_composition.R).
- * Samples are flagged, never excluded.
+ * QC and annotation flags plus mirTrace composition (qc_composition.R).
+ * QC flags mark samples for sensitivity analyses; annotation flags are
+ * informational. Neither drops samples from main.
  */
 
 process QC_COMPOSITION {
@@ -20,6 +21,7 @@ process QC_COMPOSITION {
     input:
     path qc_table
     path read_funnel_base
+    path construct_by_probe
     path samplesheet
     path contrasts
     path qc_script
@@ -28,11 +30,12 @@ process QC_COMPOSITION {
     val  qc_max_rrna_frac
     val  qc_min_mirna_reads
     val  qc_max_dominant_frac
+    val  qc_max_construct_frac
     val  seed
 
     output:
     path 'deliverables/qc/qc_flags.tsv',              emit: qc_flags
-    path 'deliverables/qc/flagged_samples.txt',       emit: flagged_samples
+    path 'deliverables/qc/qc_flagged_samples.txt',    emit: qc_flagged_samples
     path 'deliverables/qc/read_funnel.tsv',           emit: read_funnel
     path 'deliverables/qc/flag_condition_confounds.tsv', emit: flag_condition_confounds
     path 'deliverables/qc/plots/qc_overview_*.pdf',   emit: qc_overview_pdf, arity: '0..*'
@@ -43,6 +46,13 @@ process QC_COMPOSITION {
     path 'deliverables/qc/composition_delta.tsv',     emit: composition_delta
     path 'deliverables/qc/plots/composition_stacked_bar.pdf', emit: composition_stacked_bar_pdf
     path 'deliverables/qc/plots/composition_stacked_bar.png', emit: composition_stacked_bar_png
+    path 'deliverables/qc/plots/composition_stacked_bar_by_group_pct.pdf', emit: composition_group_pct_pdf
+    path 'deliverables/qc/plots/composition_stacked_bar_by_group_pct.png', emit: composition_group_pct_png
+    path 'deliverables/qc/plots/composition_stacked_bar_by_sample_counts.pdf', emit: composition_sample_counts_pdf
+    path 'deliverables/qc/plots/composition_stacked_bar_by_sample_counts.png', emit: composition_sample_counts_png
+    path 'deliverables/qc/plots/composition_stacked_bar_by_group_counts.pdf', emit: composition_group_counts_pdf
+    path 'deliverables/qc/plots/composition_stacked_bar_by_group_counts.png', emit: composition_group_counts_png
+    path 'deliverables/qc/plots/construct_by_probe_heatmap.*', emit: construct_heatmap, arity: '0..*'
     path 'run_info/qa_report.tsv',                    emit: qa_report
 
     script:
@@ -50,6 +60,7 @@ process QC_COMPOSITION {
     Rscript ${qc_script} \\
         --qc_table ${qc_table} \\
         --read_funnel ${read_funnel_base} \\
+        --construct_by_probe ${construct_by_probe} \\
         --samplesheet ${samplesheet} \\
         --contrasts ${contrasts} \\
         --qc_min_mirna_frac ${qc_min_mirna_frac} \\
@@ -57,6 +68,7 @@ process QC_COMPOSITION {
         --qc_max_rrna_frac ${qc_max_rrna_frac} \\
         --qc_min_mirna_reads ${qc_min_mirna_reads} \\
         --qc_max_dominant_frac ${qc_max_dominant_frac} \\
+        --qc_max_construct_frac ${qc_max_construct_frac} \\
         --seed ${seed}
     """
 }
@@ -79,7 +91,7 @@ process DESEQ2_GROUP {
     params.nfcore_dir
 
     input:
-    tuple val(group), path(samplesheet), path(contrasts), path(counts_mirtop), path(counts_mature), path(flagged), path(deseq_script)
+    tuple val(group), path(samplesheet), path(contrasts), path(counts_mirtop), path(counts_mature), path(qc_flagged), path(deseq_script)
     val  count_source
     val  min_cpm
     val  min_total_count
@@ -103,7 +115,7 @@ process DESEQ2_GROUP {
         --counts_mature ${counts_mature} \\
         --samplesheet ${samplesheet} \\
         --contrasts ${contrasts} \\
-        --flagged ${flagged} \\
+        --qc_flagged ${qc_flagged} \\
         --group ${group} \\
         --count_source ${count_source} \\
         --min_cpm ${min_cpm} \\
@@ -136,6 +148,7 @@ process SUMMARIZE_DE {
     val done
     val outdir
     val alpha
+    val expected_runs
 
     output:
     path 'deliverables/de/de_summary.tsv',  emit: de_summary
@@ -148,7 +161,8 @@ process SUMMARIZE_DE {
     """
     Rscript ${sum_script} \\
         --outdir ${outdir} \\
-        --alpha ${alpha}
+        --alpha ${alpha} \\
+        --expected_runs ${expected_runs}
     """
 }
 

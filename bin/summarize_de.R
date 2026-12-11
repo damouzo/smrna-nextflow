@@ -10,7 +10,10 @@ suppressPackageStartupMessages({
 
 option_list <- list(
   make_option("--outdir", type = "character", help = "pipeline outdir [required]"),
-  make_option("--alpha", type = "double", help = "FDR threshold [required]")
+  make_option("--alpha", type = "double", help = "FDR threshold [required]"),
+  make_option("--expected_runs", type = "character",
+              default = "main,sens_condition,sens_mature,sens_no_qc_flagged",
+              help = "comma-separated sensitivity run names; any other raw/deseq2/sens_* is an error")
 )
 opt <- parse_args(OptionParser(option_list = option_list,
                                description = "Summarize DE runs and concordance."))
@@ -18,9 +21,13 @@ opt <- parse_args(OptionParser(option_list = option_list,
 for (a in c("outdir", "alpha")) {
   if (is.null(opt[[a]])) stop(sprintf("Missing required argument --%s. Run with --help.", a), call. = FALSE)
 }
+if (is.null(opt$expected_runs) || !nzchar(opt$expected_runs)) {
+  stop("--expected_runs is empty.", call. = FALSE)
+}
 if (!dir.exists(opt$outdir)) stop(sprintf("--outdir does not exist: %s", opt$outdir), call. = FALSE)
 
 alpha     <- opt$alpha
+expected  <- trimws(strsplit(opt$expected_runs, ",", fixed = TRUE)[[1]])
 main_root <- file.path(opt$outdir, "deliverables/de")
 sens_root <- file.path(opt$outdir, "raw/deseq2")
 
@@ -40,6 +47,17 @@ main_cids   <- basename(main_dirs)
 sens_runs   <- list.dirs(sens_root, recursive = FALSE)
 sens_runs   <- basename(sens_runs[startsWith(basename(sens_runs), "sens_")])
 sens_runs   <- sens_runs[order(sens_runs)]
+# Stale or hand-made sensitivity directories would silently pollute de_summary and
+# concordance (e.g. an old sens_no_flagged next to the current sens_no_qc_flagged).
+unexpected <- setdiff(sens_runs, expected)
+if (length(unexpected) > 0) {
+  stop(sprintf(paste0("Unexpected DE run(s) under %s: %s\n",
+                      "  Expected: %s\n",
+                      "  Fix:     remove the stale directory, or add the run to expected_runs."),
+               file.path(opt$outdir, "raw/deseq2"),
+               paste(unexpected, collapse = ", "),
+               paste(expected, collapse = ", ")), call. = FALSE)
+}
 
 read_de <- function(run, cid) {
   p <- de_path(run, cid)

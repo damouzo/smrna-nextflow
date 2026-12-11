@@ -25,14 +25,24 @@ option_list <- list(
   make_option("--min_cpm", type = "double",
               help = "min CPM used by the DE expression filter [required]"),
   make_option("--min_total_count", type = "double",
-              help = "min total count used by the DE expression filter [required]")
+              help = "min total count used by the DE expression filter [required]"),
+  make_option("--probe_sequences", type = "character", default = NULL,
+              help = "inline construct sequences, one 'id sequence' per line [optional]"),
+  make_option("--probe_file", type = "character", default = NULL,
+              help = "probes.tsv with columns probe_id, sequence [optional]"),
+  make_option("--probe_mismatches", type = "integer", default = 1,
+              help = "substitutions allowed in the probe stretch, 0 or 1 [default 1]"),
+  make_option("--probe_min_frac", type = "double", default = 0.8,
+              help = "minimum stretch of the probe, as a fraction of its length [default 0.8]"),
+  make_option("--construct_match_script", type = "character",
+              help = "construct_match.R shared matcher [required]")
 )
 opt <- parse_args(OptionParser(option_list = option_list,
                                description = "Build the miRNA count matrix and QC table."))
 
 for (a in c("nfcore_dir", "samplesheet", "isomir_exclude_variants",
             "isomir_max_shift_5p", "isomir_max_shift_3p", "isomir_min_len",
-            "min_cpm", "min_total_count")) {
+            "min_cpm", "min_total_count", "construct_match_script")) {
   if (is.null(opt[[a]]) || !nzchar(as.character(opt[[a]]))) {
     stop(sprintf("Missing required argument --%s. Run with --help for usage.", a), call. = FALSE)
   }
@@ -46,6 +56,32 @@ if (!file.exists(opt$samplesheet)) {
 
 die <- function(msg) stop(msg, call. = FALSE)
 excl_tags <- trimws(strsplit(opt$isomir_exclude_variants, ",", fixed = TRUE)[[1]])
+
+# ------------------------------------------------------------------------
+# Construct (shRNA) probes: configurable via params, empty means none. The
+# matching rule lives in the shared bin/construct_match.R, sourced from the
+# staged input so -resume keeps it in the task hash.
+# ------------------------------------------------------------------------
+if (!file.exists(opt$construct_match_script)) {
+  stop(sprintf("construct_match.R not found: %s", opt$construct_match_script), call. = FALSE)
+}
+source(opt$construct_match_script)
+if (!(opt$probe_min_frac > 0 && opt$probe_min_frac <= 1)) {
+  stop("--probe_min_frac must be in (0, 1].", call. = FALSE)
+}
+if (!opt$probe_mismatches %in% c(0L, 1L)) {
+  stop("--probe_mismatches must be 0 or 1.", call. = FALSE)
+}
+
+construct_probes <- parse_construct_probes(opt$probe_sequences, opt$probe_file)
+has_probes <- nrow(construct_probes) > 0
+if (has_probes) {
+  message(sprintf("build_counts: %d construct probe(s); stretch >= ceiling(%.2f * probe length) with <=%d mismatch(es).",
+                  nrow(construct_probes), opt$probe_min_frac, opt$probe_mismatches))
+} else {
+  message("build_counts: no construct probes configured (skipping construct class).")
+}
+
 
 # BuenColors "corona" (30 colours), hardcoded to keep BuenColors out of the
 # container dependencies and consistent with the other figures.
@@ -188,11 +224,36 @@ all_fasta_path <- function(s) file.path(mirtrace_dir, s, "qc_passed_reads.all.co
 unk_fasta_path <- function(s) file.path(mirtrace_dir, s, "qc_passed_reads.rnatype_unknown.collapsed",
                                         paste0(s, ".fastp.fasta"))
 
-end_stats <- list(); top_unknown_rows <- list()
+end_stats <- list(); top_unknown_rows <- list(); probe_rows <- list()
+construct_by_sample <- setNames(numeric(0), character(0))
+kmin_probe <- if (has_probes) min(construct_min_k(construct_probes, opt$probe_min_frac)) else NA_integer_
 for (s in samples) {
   fa <- all_fasta_path(s)
   if (!file.exists(fa)) die(sprintf("Missing collapsed FASTA: %s", fa))
   reads <- parse_collapsed_fasta(fa)
+  if (has_probes) {
+    # Short unique sequences cannot contain a probe stretch, so skip them.
+    ok <- which(nchar(reads$seq) >= kmin_probe)
+    cres <- construct_match_reads(reads$seq[ok], construct_probes, opt$probe_min_frac, opt$probe_mismatches)
+    matched <- data.table(probe_id = cres$probe_id, orientation = cres$orientation,
+                          count = reads$count[ok])[!is.na(probe_id)]
+    construct_by_sample[s] <- sum(matched$count)
+    rows <- list()
+    for (pid in as.character(construct_probes$probe_id)) {
+      for (ori in c("sense", "antisense")) {
+        rows[[length(rows) + 1L]] <- data.table(
+          sample_id = s, probe_id = pid, orientation = ori,
+          n_reads = sum(matched$count[matched$probe_id == pid & matched$orientation == ori]))
+      }
+    }
+    rows[[length(rows) + 1L]] <- data.table(
+      sample_id = s, probe_id = "ambiguous", orientation = NA_character_,
+      n_reads = sum(matched$count[matched$probe_id == "ambiguous"]))
+    probe_rows[[s]] <- rbindlist(rows, fill = TRUE)
+  } else {
+    construct_by_sample[s] <- 0
+  }
+
   last  <- reads[, .(n = sum(count)), by = .(last = substr(seq, nchar(seq), nchar(seq)))]
   last  <- last[order(-n)]
   end_stats[[s]] <- data.table(
@@ -216,6 +277,26 @@ for (s in samples) {
 end_stats_dt <- rbindlist(end_stats)
 top_unknown  <- rbindlist(top_unknown_rows)
 
+# Per-sample construct counts by probe and orientation, plus the ambiguous reads.
+# The columns of this table sum to construct_reads/construct_frac in qc_table.
+construct_by_probe <- if (length(probe_rows) > 0) rbindlist(probe_rows, fill = TRUE) else
+  data.table(sample_id = character(), probe_id = character(), orientation = character(), n_reads = numeric())
+if (nrow(construct_by_probe) > 0) {
+  construct_by_probe[, pct_passed := 100 * n_reads / reads_mirtrace_passed[match(sample_id, samples)]]
+  setcolorder(construct_by_probe, c("sample_id", "probe_id", "orientation", "n_reads", "pct_passed"))
+}
+
+# Hint for the report: a DOMINANT_SEQ sequence that matches no declared probe.
+construct_hint <- data.table(sample_id = character(), dominant_seq = character(), matches_probe = logical())
+if (has_probes) {
+  t1 <- top_unknown[rank == 1L, .(sample_id, dominant_seq = sequence)]
+  if (nrow(t1) > 0) {
+    hres <- construct_match_reads(t1$dominant_seq, construct_probes, opt$probe_min_frac, opt$probe_mismatches)
+    t1[, matches_probe := !is.na(hres$probe_id)]
+    construct_hint <- t1
+  }
+}
+
 # Reads entering the DE matrix, per sample: the group's rounded counts after the
 # same CPM/count filter DESeq2 applies for the group's main run. Mirrors the
 # filter in deseq2_group.R (single source: the counts are identical).
@@ -230,6 +311,14 @@ for (g in unique(as.character(meta$norm_group))) {
   keep <- rowSums(cpm >= opt$min_cpm) >= min_samples & rowSums(mat) >= opt$min_total_count
   de_tot[sel] <- colSums(mat[keep, , drop = FALSE])
 }
+
+# Construct read counts (from --probe_sequences / --probe_file). The endogenous
+# denominator removes the construct so LOW_MIRNA_FRAC measures real miRNA loss,
+# not dilution by the shRNA.
+construct_reads_v  <- as.numeric(construct_by_sample[samples])
+construct_frac_v   <- 100 * construct_reads_v / pmax(as.numeric(reads_mirtrace_passed), 1)
+mirna_cnt_mirtrace <- (as.numeric(mt["miRNA", ]) / 100) * as.numeric(reads_mirtrace_passed)
+mirna_frac_endog   <- 100 * mirna_cnt_mirtrace / pmax(as.numeric(reads_mirtrace_passed) - construct_reads_v, 1)
 
 qc <- data.table(
   sample_id             = samples,
@@ -248,7 +337,10 @@ qc <- data.table(
   mirna_reads_mirtop    = as.numeric(read_tot),
   mature_total          = as.numeric(mature_total),
   canonical_frac        = as.numeric(canonical_frac),
-  multi_assigned_frac   = as.numeric(multi_frac)
+  multi_assigned_frac   = as.numeric(multi_frac),
+  construct_reads       = construct_reads_v,
+  construct_frac        = construct_frac_v,
+  mirna_frac_endogenous = mirna_frac_endog
 )
 
 # ------------------------------------------------------------------------
@@ -281,7 +373,9 @@ funnel <- data.table(
   pct_ends_ggg           = end_stats_dt$pct_ends_ggg,
   top1_unknown_seq       = top1_seq,
   top1_unknown_pct       = top1_pct,
-  top5_unknown_pct       = top5_pct
+  top5_unknown_pct       = top5_pct,
+  construct_reads        = construct_reads_v,
+  construct_frac         = construct_frac_v
 )
 
 # Coherence asserts: fail the task on any impossible row. A 0.1% tolerance
@@ -342,7 +436,8 @@ p_len <- ggplot(len_dt, aes(length, frac, group = sample_id, colour = norm_group
   scale_colour_manual(values = corona_pal(levels(len_dt$norm_group))) +
   coord_cartesian(xlim = c(0, 60)) +
   labs(x = "read length (nt)", y = "fraction of reads", colour = "norm_group",
-       title = "Read length distribution (mirTrace)") +
+       title = "Read length distribution (mirTrace)",
+       caption = "lines: individual samples, coloured by norm_group; red: mean per-length fraction across samples") +
   theme_bw()
 ggsave("deliverables/qc/plots/read_length_distribution.pdf", p_len, width = 7, height = 5, device = "pdf")
 ggsave("deliverables/qc/plots/read_length_distribution.png", p_len, width = 7, height = 5, dpi = 150)
@@ -358,6 +453,8 @@ dir.create("raw/qc",              recursive = TRUE, showWarnings = FALSE)
 fwrite(qc, "deliverables/qc/qc_table.tsv", sep = "\t", quote = FALSE, na = "")
 fwrite(funnel, "raw/qc/read_funnel_base.tsv", sep = "\t", quote = FALSE, na = "")
 fwrite(top_unknown, "deliverables/qc/top_unknown_sequences.tsv", sep = "\t", quote = FALSE, na = "")
+fwrite(construct_by_probe, "deliverables/qc/construct_by_probe.tsv", sep = "\t", quote = FALSE, na = "")
+fwrite(construct_hint, "deliverables/qc/construct_probe_hint.tsv", sep = "\t", quote = FALSE, na = "")
 
 counts_out <- data.table(mirna = rownames(counts_mirtop), as.data.table(counts_mirtop))
 setnames(counts_out, c("mirna", samples))

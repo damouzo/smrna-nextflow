@@ -34,7 +34,8 @@ Generic templates are in `assets/`; a working example (with mock fixtures) is in
 | `norm_group` | yes | samples sharing a model and normalisation |
 | `batch` | no | batch (e.g. `Exp4`); the design is `~ batch + condition` per group when it has >= 2 levels |
 
-**contrasts.csv** — one row per contrast; log2FC = treatment / reference.
+**contrasts.csv** — one row per contrast; log2FC = comparison / reference (the
+comparison level is the `treatment` column).
 
 ```csv
 contrast_id,variable,reference,treatment,norm_group
@@ -48,12 +49,13 @@ treated_vs_control,condition,control,treated,groupA
 | `batch_col` | `batch` | samplesheet column with the batch; used per group when it has >= 2 levels |
 | `count_source` | `mirtop` | `mirtop` or `mature` |
 | `alpha`, `lfc_flag` | 0.05, 1 | FDR and `sig_lfc1` log2FC threshold |
-| `qc_max_dominant_frac` | 0.10 | `DOMINANT_SEQ` annotation: top `unknown` sequence fraction of passed reads |
+| `qc_max_dominant_frac` | 0.10 | `DOMINANT_SEQ` annotation flag: top `unknown` sequence fraction of passed reads |
 | `run_biotype`, `run_isomir`, `run_functional` | false | enable optional modules |
 | `biotype_run_de` | true | per-class DE in the biotype module; false = composition only |
 | `isomir_min_reads` | 500 | isomiR module: min weighted reads per miRNA/sample to profile it |
 | `min_sig_mirnas` | 5 | functional module: min significant miRNAs per direction to run GO enrichment |
-| `probe_file`, `probe_mismatches`, `probe_min_len` | null, 0, 18 | M9: probe sequences to count in the collapsed FASTA |
+| `probe_sequences`, `probe_file`, `probe_mismatches`, `probe_min_frac` | null, null, 1, 0.8 | construct reads: sequences to look up in the collapsed FASTA; the match needs a stretch of at least `probe_min_frac` of the probe length in either orientation with at most `probe_mismatches` substitutions |
+| `probe_min_len` | 18 | READ_PROBES only: minimum probe substring length in the collapsed FASTA |
 | `probe_top_unknown_n` | 0 | M9: also dump the top N `unknown` sequences per sample |
 
 All defaults live in `nextflow.config`.
@@ -112,7 +114,7 @@ results/
 │   │                  isomir_summary.tsv, de_isomir/<contrast>/, delta_5p_shift_*.tsv, figures
 │   ├── functional/    optional (run_functional): targets.tsv, functional_summary.tsv,
 │   │                  unmatched_mirnas.tsv, <contrast>/{targets,ora_up,ora_down}.tsv, ora_top_terms_<contrast>.*
-│   └── reports/       global_smrna_report.html, one <contrast_id>.html per contrast
+│   └── reports/       global_smrna_report.html
 ├── raw/               native dumps for internal audit
 │   ├── counts/        counts_mature.tsv, isomir_filtered.tsv.gz
 │   ├── deseq2/        dds.rds, size_factors, filtered_counts, sensitivity runs
@@ -123,4 +125,4 @@ results/
     └── pipeline_info/ params.json, execution_report.html, execution_trace.txt
 ```
 
-Each contrast ships `de_master.tsv` (everything tested), `de_significant.tsv` (`padj < alpha`) and `de_significant_lfc1.tsv` (`padj < alpha` and `|log2FC_shrunk| > lfc_flag`). Sensitivity runs (`sens_condition`, `sens_mature`, `sens_no_flagged`) and intermediate objects stay in `raw/`.
+Each contrast ships `de_master.tsv` (everything tested), `de_significant.tsv` (`padj < alpha`) and `de_significant_lfc1.tsv` (`padj < alpha` and `|log2FC_shrunk| > lfc_flag`). Sensitivity runs (`sens_condition`, `sens_mature`, `sens_no_qc_flagged`) and intermediate objects stay in `raw/`.

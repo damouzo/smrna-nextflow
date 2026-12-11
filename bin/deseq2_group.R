@@ -16,7 +16,7 @@ option_list <- list(
   make_option("--counts_mature", type = "character", help = "counts_mature.tsv [required]"),
   make_option("--samplesheet", type = "character", help = "samplesheet_validated.csv [required]"),
   make_option("--contrasts", type = "character", help = "contrasts_validated.csv [required]"),
-  make_option("--flagged", type = "character", help = "flagged_samples.txt [required]"),
+  make_option("--qc_flagged", type = "character", help = "qc_flagged_samples.txt [required]"),
   make_option("--group", type = "character", help = "norm_group value, or 'all' [required]"),
   make_option("--count_source", type = "character", help = "mirtop or mature [required]"),
   make_option("--min_cpm", type = "double", help = "min CPM [required]"),
@@ -31,7 +31,7 @@ option_list <- list(
 opt <- parse_args(OptionParser(option_list = option_list,
                                description = "DESeq2 per norm_group."))
 
-for (a in c("counts_mirtop", "counts_mature", "samplesheet", "contrasts", "flagged",
+for (a in c("counts_mirtop", "counts_mature", "samplesheet", "contrasts", "qc_flagged",
             "group", "count_source", "min_cpm", "min_total_count", "alpha",
             "lfc_flag", "shrink_type", "n_top_var", "seed")) {
   if (is.null(opt[[a]])) stop(sprintf("Missing required argument --%s. Run with --help.", a), call. = FALSE)
@@ -59,7 +59,7 @@ corona_pal <- function(levels) {
 group <- opt$group
 meta  <- fread(opt$samplesheet)
 con   <- fread(opt$contrasts)
-flagged <- if (file.exists(opt$flagged)) readLines(opt$flagged, warn = FALSE) else character(0)
+qc_flagged <- if (file.exists(opt$qc_flagged)) readLines(opt$qc_flagged, warn = FALSE) else character(0)
 
 read_counts <- function(path) {
   m <- fread(path)
@@ -204,10 +204,10 @@ de_table <- function(dds, contrast_id, reference, treatment) {
   dt[, direction := fifelse(!is.na(padj) & padj < opt$alpha,
                             fifelse(log2FC_shrunk > 0, "up", "down"), "ns")]
   dt[, sig_lfc1 := !is.na(padj) & padj < opt$alpha & abs(log2FC_shrunk) >= opt$lfc_flag]
-  dt[, n_ref := sum(is_ref)]
-  dt[, n_trt := sum(is_trt)]
-  dt[, mean_norm_count_ref := rowMeans(norm[, is_ref, drop = FALSE])]
-  dt[, mean_norm_count_trt := rowMeans(norm[, is_trt, drop = FALSE])]
+  dt[, n_reference := sum(is_ref)]
+  dt[, n_comparison := sum(is_trt)]
+  dt[, mean_norm_count_reference := rowMeans(norm[, is_ref, drop = FALSE])]
+  dt[, mean_norm_count_comparison := rowMeans(norm[, is_trt, drop = FALSE])]
   dt[]
 }
 
@@ -268,33 +268,51 @@ explore <- function(dds, out_dir) {
   coords <- data.table(sample_id = rownames(pca$x),
                        PC1 = pca$x[, 1], PC2 = pca$x[, 2],
                        condition = colData(dds)$condition,
+                       norm_group = as.character(meta$norm_group[match(rownames(pca$x), as.character(meta$sample_id))]),
                        batch = if (!is.null(batch_col) && batch_col %in% names(colData(dds)))
                                  as.character(colData(dds)[[batch_col]]) else NA_character_)
-  coords[, flagged := sample_id %in% flagged]
+  coords[, qc_flagged := sample_id %in% qc_flagged]
   fwrite(coords, file.path(out_dir, "pca_coords.tsv"), sep = "\t", quote = FALSE, na = "")
 
   # One PCA per colour variable: condition (corona) and, when every sample has
-  # a batch, batch (default hue). The report stacks them behind a
-  # group x colour-by tabset.
+  # a batch, batch (default hue). Each is saved twice: without the QC-flagged ring
+  # ("clean") and with it ("flagged"), so the report can toggle the third tab.
   save_pca <- function(p, stem) {
     ggsave(file.path(out_dir, paste0(stem, ".pdf")), p, width = 7, height = 6, device = "pdf")
     ggsave(file.path(out_dir, paste0(stem, ".png")), p, width = 7, height = 6, dpi = 150)
   }
-  pca_base <- function(col_aes) {
-    ggplot(coords, col_aes) +
-      geom_point(size = 3, stroke = 0.5) +
-      geom_point(data = coords[flagged == TRUE], color = "black", size = 3, shape = 1) +
-      ggrepel::geom_text_repel(aes(label = sample_id), size = 2.5, show.legend = FALSE) +
+  pca_base <- function(col_aes, rings) {
+    p <- ggplot(coords, col_aes) +
+      geom_point(size = 3, stroke = 0.5)
+    if (rings) p <- p + geom_point(data = coords[qc_flagged == TRUE], color = "black", size = 3, shape = 1)
+    p + ggrepel::geom_text_repel(aes(label = sample_id), size = 2.5, show.legend = FALSE) +
       theme_bw()
   }
-  save_pca(pca_base(aes(PC1, PC2, color = condition)) +
-             scale_color_manual(values = corona_pal(levels(coords$condition))) +
-             labs(color = "condition"),
-           "pca_condition")
+  cond_clean <- pca_base(aes(PC1, PC2, color = condition), rings = FALSE) +
+    scale_color_manual(values = corona_pal(levels(coords$condition))) + labs(color = "condition")
+  cond_ring  <- pca_base(aes(PC1, PC2, color = condition), rings = TRUE) +
+    scale_color_manual(values = corona_pal(levels(coords$condition))) + labs(color = "condition")
+  save_pca(cond_clean, "pca_condition_clean")
+  save_pca(cond_ring,  "pca_condition_flagged")
+  save_pca(cond_ring,  "pca_condition")   # kept for backward compatibility
   # Batch PCA only when every sample has one: an all-NA column would map every
   # point to NA (the donor groups have no batch).
   if (!anyNA(coords$batch) && uniqueN(coords$batch) > 1) {
-    save_pca(pca_base(aes(PC1, PC2, color = batch)) + labs(color = "batch"), "pca_batch")
+    batch_clean <- pca_base(aes(PC1, PC2, color = batch), rings = FALSE) + labs(color = "batch")
+    batch_ring  <- pca_base(aes(PC1, PC2, color = batch), rings = TRUE)  + labs(color = "batch")
+    save_pca(batch_clean, "pca_batch_clean")
+    save_pca(batch_ring,  "pca_batch_flagged")
+    save_pca(batch_ring,  "pca_batch")   # kept for backward compatibility
+  }
+  # Colour by norm_group only for the all-samples PCA: inside a single group it is
+  # constant. Drives the third colour-by tab in the report.
+  if (basename(out_dir) == "all" && uniqueN(coords$norm_group) > 1) {
+    grp_clean <- pca_base(aes(PC1, PC2, color = norm_group), rings = FALSE) +
+      scale_color_manual(values = corona_pal(levels(factor(coords$norm_group)))) + labs(color = "norm_group")
+    grp_ring  <- pca_base(aes(PC1, PC2, color = norm_group), rings = TRUE) +
+      scale_color_manual(values = corona_pal(levels(factor(coords$norm_group)))) + labs(color = "norm_group")
+    save_pca(grp_clean, "pca_group_clean")
+    save_pca(grp_ring,  "pca_group_flagged")
   }
 
   # Euclidean sample-to-sample distance on the VST values; the legend spans the
@@ -312,7 +330,7 @@ explore <- function(dds, out_dir) {
 
 # ------------------------------------------------------------------------
 # Contrast PCA (main only): VST/PCA restricted to the contrast's own samples
-# (reference + treatment), so the plot shows only that comparison.
+# (reference + comparison), so the plot shows only that comparison.
 # ------------------------------------------------------------------------
 contrast_pca <- function(dds, ref, trt, out_dir) {
   sel <- colnames(dds)[colData(dds)$condition %in% c(ref, trt)]
@@ -328,12 +346,12 @@ contrast_pca <- function(dds, ref, trt, out_dir) {
   coords <- data.table(sample_id = rownames(pca$x),
                        PC1 = pca$x[, 1], PC2 = pca$x[, 2],
                        condition = colData(sub)$condition)
-  coords[, flagged := sample_id %in% flagged]
+  coords[, qc_flagged := sample_id %in% qc_flagged]
   fwrite(coords, file.path(out_dir, "pca_coords.tsv"), sep = "\t", quote = FALSE, na = "")
 
   pca_plot <- ggplot(coords, aes(PC1, PC2, color = condition)) +
     geom_point(size = 3, stroke = 0.5) +
-    geom_point(data = coords[flagged == TRUE], color = "black", size = 3, shape = 1) +
+    geom_point(data = coords[qc_flagged == TRUE], color = "black", size = 3, shape = 1) +
     ggrepel::geom_text_repel(aes(label = sample_id), size = 2.5, show.legend = FALSE) +
     labs(color = "condition") +
     theme_bw()
@@ -350,9 +368,9 @@ if (!identical(group, "all")) {
   if (!identical(opt$count_source, "mature")) {
     runs$sens_mature <- list(counts = counts_mature, samples = grp_samples, design = main_design)
   }
-  nf_samples <- setdiff(grp_samples, flagged)
+  nf_samples <- setdiff(grp_samples, qc_flagged)
   if (length(nf_samples) < length(grp_samples)) {
-    runs$sens_no_flagged <- list(counts = main_counts, samples = nf_samples, design = main_design)
+    runs$sens_no_qc_flagged <- list(counts = main_counts, samples = nf_samples, design = main_design)
   }
   if (batch_usable) {
     runs$sens_condition <- list(counts = main_counts, samples = grp_samples, design = "~ condition")
@@ -435,13 +453,13 @@ for (run_name in names(runs)) {
 
 # Runs omitted entirely for this group: record a row (per contrast) with the
 # reason, so a missing sensitivity is visible rather than absent.
-expected_runs <- c("main", "sens_mature", "sens_no_flagged", "sens_condition")
+expected_runs <- c("main", "sens_mature", "sens_no_qc_flagged", "sens_condition")
 if (identical(group, "all")) expected_runs <- "main"
 for (rn in setdiff(expected_runs, names(runs))) {
   reason <- switch(rn,
-    sens_mature     = "skipped: count_source is mature",
-    sens_no_flagged = "skipped: no flagged samples in group",
-    sens_condition  = "skipped: batch not estimable (~ condition)",
+    sens_mature          = "skipped: count_source is mature",
+    sens_no_qc_flagged   = "skipped: no QC-flagged samples in group",
+    sens_condition       = "skipped: batch not estimable (~ condition)",
     "skipped")
   if (nrow(grp_con) > 0) {
     for (i in seq_len(nrow(grp_con))) {

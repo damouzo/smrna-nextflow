@@ -34,7 +34,17 @@ option_list <- list(
   make_option("--shrink_type", type = "character", help = "lfcShrink type [required]"),
   make_option("--batch_col", type = "character", default = NULL, help = "samplesheet batch column [optional]"),
   make_option("--threads", type = "integer", help = "bowtie threads [required]"),
-  make_option("--seed", type = "integer", help = "random seed [required]")
+  make_option("--seed", type = "integer", help = "random seed [required]"),
+  make_option("--probe_sequences", type = "character", default = NULL,
+              help = "inline construct sequences, one 'id sequence' per line [optional]"),
+  make_option("--probe_file", type = "character", default = NULL,
+              help = "probes.tsv with columns probe_id, sequence [optional]"),
+  make_option("--probe_mismatches", type = "integer", default = 1,
+              help = "substitutions allowed in the probe stretch, 0 or 1 [default 1]"),
+  make_option("--probe_min_frac", type = "double", default = 0.8,
+              help = "minimum stretch of the probe, as a fraction of its length [default 0.8]"),
+  make_option("--construct_match_script", type = "character",
+              help = "construct_match.R shared matcher [required]")
 )
 opt <- parse_args(OptionParser(option_list = option_list,
                                description = "Full biotype composition."))
@@ -42,7 +52,7 @@ opt <- parse_args(OptionParser(option_list = option_list,
 req <- c("nfcore_dir", "gtf", "ncrna_bed", "samplesheet", "contrasts", "qc_table", "trim3p",
          "bowtie_mismatches", "bowtie_max_hits", "min_overlap_frac", "biotype_priority",
          "de_classes", "min_cpm", "min_total_count", "alpha", "lfc_flag",
-         "shrink_type", "threads", "seed")
+         "shrink_type", "threads", "seed", "construct_match_script")
 for (a in req) if (is.null(opt[[a]])) stop(sprintf("Missing required argument --%s.", a), call. = FALSE)
 if (is.null(opt$bowtie_index) && is.null(opt$genome_fasta)) {
   stop("Provide --bowtie_index or --genome_fasta.", call. = FALSE)
@@ -72,6 +82,32 @@ de_classes <- trimws(strsplit(opt$de_classes, ",", fixed = TRUE)[[1]])
 meta <- fread(opt$samplesheet)
 con  <- fread(opt$contrasts)
 samples <- as.character(meta$sample_id)
+
+# ------------------------------------------------------------------------
+# Construct (shRNA) probes: reads matching a probe are labelled 'construct'
+# before any genome assignment. Empty when no probes are configured. The
+# matching rule is the shared bin/construct_match.R, sourced from the staged
+# input so -resume keeps it in the task hash.
+# ------------------------------------------------------------------------
+if (!file.exists(opt$construct_match_script)) {
+  stop(sprintf("construct_match.R not found: %s", opt$construct_match_script), call. = FALSE)
+}
+source(opt$construct_match_script)
+if (!(opt$probe_min_frac > 0 && opt$probe_min_frac <= 1)) {
+  stop("--probe_min_frac must be in (0, 1].", call. = FALSE)
+}
+if (!opt$probe_mismatches %in% c(0L, 1L)) {
+  stop("--probe_mismatches must be 0 or 1.", call. = FALSE)
+}
+construct_probes <- parse_construct_probes(opt$probe_sequences, opt$probe_file)
+has_probes <- nrow(construct_probes) > 0
+if (has_probes) {
+  message(sprintf("biotype_full: %d construct probe(s); stretch >= ceiling(%.2f * probe length) with <=%d mismatch(es).",
+                  nrow(construct_probes), opt$probe_min_frac, opt$probe_mismatches))
+} else {
+  message("biotype_full: no construct probes configured (skipping construct class).")
+}
+
 
 # Top 'unknown' sequences per sample from phase 1, to annotate with the biotype class.
 top_unknown <- NULL
@@ -211,6 +247,23 @@ top_seqs_annot <- function(sample, reads, read_class, top_seqs) {
   out[, .(reads = sum(reads)), by = .(sample, sequence, m6_class)]
 }
 
+unassigned_classes <- c("unmapped", "multimap_gt_max", "mapped_unannotated")
+
+# Top 5 sequences per unassigned class for one sample, from the per-read class.
+top_unassigned_seqs <- function(reads, read_class) {
+  empty <- data.table(class = character(), rank = integer(), sequence = character(),
+                      length = integer(), reads = numeric())
+  sc <- merge(reads[, .(qname, seq, count)], read_class, by = "qname")
+  sc <- sc[class %in% unassigned_classes]
+  if (nrow(sc) == 0) return(empty)
+  ag <- sc[, .(reads = sum(count)), by = .(class, seq)]
+  setorder(ag, class, -reads)
+  ag <- ag[, head(.SD, 5L), by = class]
+  ag[, rank := seq_len(.N), by = class]
+  ag[, `:=`(sequence = seq, length = nchar(seq))]
+  ag[, .(class, rank, sequence, length, reads)]
+}
+
 assign_sample <- function(sample, top_seqs = NULL) {
   fa <- file.path(opt$nfcore_dir, "mirtrace", sample,
                   "qc_passed_reads.all.collapsed", paste0(sample, ".fastp.fasta"))
@@ -218,6 +271,21 @@ assign_sample <- function(sample, top_seqs = NULL) {
 
   reads <- read_fasta_reads(fa)
   total_reads <- sum(reads$count)
+
+  # Construct reads: compute the assignment once per sample. is_con keeps them
+  # out of the genome-derived classes so every read counts in exactly one class.
+  con_q <- character(0)
+  if (has_probes) {
+    kmin <- min(construct_min_k(construct_probes, opt$probe_min_frac))
+    ok <- which(nchar(reads$seq) >= kmin)
+    if (length(ok) > 0L) {
+      cres  <- construct_match_reads(reads$seq[ok], construct_probes, opt$probe_min_frac, opt$probe_mismatches)
+      con_q <- reads$qname[ok[!is.na(cres$probe_id)]]
+    }
+  }
+  is_con <- reads$qname %in% con_q          # aligned to the pre-merge rows
+  reads[, is_con := is_con]                 # keep it with the rows through the merge
+  construct_count <- if (length(con_q) > 0) sum(reads$count[reads$is_con]) else 0
 
   sam_file <- paste0(sample, ".sam")
   system2("bowtie",
@@ -234,10 +302,17 @@ assign_sample <- function(sample, top_seqs = NULL) {
                header = FALSE, sep = "\t")
   if (nrow(sam) == 0) {
     top_annot <- top_seqs_annot(sample, reads, data.table(qname = character(), class = character()), top_seqs)
-    return(list(counts = data.table(class = "unmapped", count = total_reads),
-                features = data.table(), top_annot = top_annot, stats = data.table(
-                  sample = sample, total_reads = total_reads, unmapped = total_reads,
-                  multimap_gt_max = 0, annotated = 0, mapped_unannotated = 0)))
+    rc0 <- data.table(qname = reads$qname, class = "unmapped")
+    if (length(con_q) > 0) rc0[qname %in% con_q, class := "construct"]
+    con_row <- if (has_probes) data.table(class = "construct", count = construct_count) else NULL
+    fp0 <- data.table(sample_id = sample, class = "unmapped",
+                      n_construct = construct_count, pct_of_construct = if (construct_count > 0) 100 else 0)
+    return(list(counts = rbindlist(list(data.table(class = "unmapped", count = total_reads - construct_count), con_row), fill = TRUE),
+                features = data.table(), top_annot = top_annot,
+                top_unassigned = top_unassigned_seqs(reads, rc0), fp_audit = fp0,
+                stats = data.table(
+                  sample = sample, total_reads = total_reads, unmapped = total_reads - construct_count,
+                  construct = construct_count, multimap_gt_max = 0, annotated = 0, mapped_unannotated = 0)))
   }
   setnames(sam, c("qname", "flag", "rname", "pos", "mapq", "cigar",
                   "rnext", "pnext", "tlen", "seq", "qual"),
@@ -252,9 +327,11 @@ assign_sample <- function(sample, top_seqs = NULL) {
   reads <- merge(reads, n_by_read, by = "qname", all.x = TRUE)
   reads[is.na(n_align), n_align := 0L]
 
-  unmapped  <- sum(reads$count[reads$n_align == 0L])
-  multimap  <- sum(reads$count[reads$n_align > opt$bowtie_max_hits])
+  unmapped  <- sum(reads$count[reads$n_align == 0L & !reads$is_con])
+  multimap  <- sum(reads$count[reads$n_align > opt$bowtie_max_hits & !reads$is_con])
 
+  # Keep construct reads here so the false-positive audit can see the class they
+  # would have had; their weight is subtracted from the class counts below.
   assignable <- reads[n_align >= 1L & n_align <= opt$bowtie_max_hits]
   aln <- sam[qname %in% assignable$qname]
   aln <- merge(aln, assignable[, .(qname, count, n_align)], by = "qname")
@@ -285,22 +362,34 @@ assign_sample <- function(sample, top_seqs = NULL) {
       best <- merge(best, assignable[, .(qname, count, n_align)], by.x = "r_name", by.y = "qname")
       best[, w := count / n_align]
 
+      con_w <- if (length(con_q) > 0) sum(best$w[best$r_name %in% con_q]) else 0
       class_counts <- best[, .(count = sum(w)), by = .(class = a_class)]
-      feature_dt <- best[a_class %in% de_classes,
+      if (con_w > 0) {
+        cw <- best[r_name %in% con_q, .(con_w = sum(w)), by = .(class = a_class)]
+        class_counts <- merge(class_counts, cw, by = "class", all.x = TRUE)
+        class_counts[is.na(con_w), con_w := 0]
+        class_counts[, count := count - con_w][, con_w := NULL]
+        class_counts <- class_counts[count > 0]
+      }
+      feature_dt <- best[a_class %in% de_classes & !r_name %in% con_q,
                          .(count = sum(w)), by = .(feature = a_feature, class = a_class)]
-      annotated_w <- sum(best$w)
-      mapped_unannotated <- sum(assignable$count) - annotated_w
+      annotated_w_all   <- sum(best$w)
+      con_unannotated_w <- sum(assignable$count[assignable$qname %in% con_q]) - con_w
+      mapped_unannotated <- sum(assignable$count) - annotated_w_all - con_unannotated_w
     } else {
       annotated_w <- 0
-      mapped_unannotated <- sum(assignable$count)
+      mapped_unannotated <- sum(assignable$count[!assignable$is_con])
     }
   }
+
+  con_row <- if (has_probes) data.table(class = "construct", count = construct_count) else NULL
 
   counts <- rbindlist(list(
     class_counts[, .(class, count)],
     data.table(class = "unmapped", count = unmapped),
     data.table(class = "multimap_gt_max", count = multimap),
-    data.table(class = "mapped_unannotated", count = mapped_unannotated)
+    data.table(class = "mapped_unannotated", count = mapped_unannotated),
+    con_row
   ), fill = TRUE)
 
   # Per-read class, used to label the top 'unknown' sequences with the biotype class.
@@ -313,17 +402,40 @@ assign_sample <- function(sample, top_seqs = NULL) {
   }
   unann <- setdiff(assignable$qname, best$r_name)
   if (length(unann) > 0) read_class[qname %in% unann, class := "mapped_unannotated"]
+
+  # False-positive audit: the class the construct reads would carry if they were
+  # not labelled construct, using the exact M6 assignment above.
+  fp_audit <- data.table(sample_id = character(), class = character(),
+                         n_construct = numeric(), pct_of_construct = numeric())
+  if (length(con_q) > 0) {
+    pc  <- merge(reads[, .(qname, count)], read_class[qname %in% con_q], by = "qname")
+    agg <- pc[, .(n_construct = sum(count)), by = class]
+    if (!"unmapped" %in% agg$class) {
+      agg <- rbind(agg, data.table(class = "unmapped", n_construct = 0))
+    }
+    agg[, `:=`(sample_id = sample,
+               pct_of_construct = if (construct_count > 0) 100 * n_construct / construct_count else 0)]
+    fp_audit <- agg[, .(sample_id, class, n_construct, pct_of_construct)]
+    setorder(fp_audit, class)
+  }
+
+  # Construct reads are labelled last, so the top-unassigned/annotated tables do
+  # not list shRNA variants as 'unmapped'.
+  if (length(con_q) > 0) read_class[qname %in% con_q, class := "construct"]
   top_annot <- top_seqs_annot(sample, reads, read_class, top_seqs)
 
   stats <- data.table(sample = sample, total_reads = total_reads, unmapped = unmapped,
+                      construct = construct_count,
                       multimap_gt_max = multimap,
-                      annotated = total_reads - unmapped - multimap - mapped_unannotated,
+                      annotated = total_reads - unmapped - construct_count - multimap - mapped_unannotated,
                       mapped_unannotated = mapped_unannotated)
   file.remove(sam_file)
-  list(counts = counts, features = feature_dt, top_annot = top_annot, stats = stats)
+  list(counts = counts, features = feature_dt, top_annot = top_annot, fp_audit = fp_audit,
+       top_unassigned = top_unassigned_seqs(reads, read_class), stats = stats)
 }
 
 all_counts <- list(); all_features <- list(); all_stats <- list(); all_top_annot <- list()
+all_top_un <- list(); all_fp <- list(); sample_total <- numeric(0)
 top_seqs_by_sample <- if (!is.null(top_unknown)) split(top_unknown$sequence, top_unknown$sample_id) else list()
 for (s in samples) {
   res <- assign_sample(s, top_seqs_by_sample[[s]])
@@ -331,6 +443,9 @@ for (s in samples) {
   all_counts[[s]] <- ct
   if (nrow(res$features) > 0) { res$features[, sample := s]; all_features[[s]] <- res$features }
   if (nrow(res$top_annot) > 0) all_top_annot[[s]] <- res$top_annot
+  if (nrow(res$top_unassigned) > 0) { res$top_unassigned[, sample_id := s]; all_top_un[[s]] <- res$top_unassigned }
+  if (has_probes && nrow(res$fp_audit) > 0) all_fp[[s]] <- res$fp_audit
+  sample_total[s] <- res$stats$total_reads
   all_stats[[s]] <- res$stats
   message(sprintf("biotype %s done", s))
 }
@@ -338,44 +453,81 @@ for (s in samples) {
 counts_long <- rbindlist(all_counts, fill = TRUE)
 counts_long <- counts_long[, .(count = sum(count)), by = .(class, sample)]
 
-class_order <- c(priority, "mapped_unannotated", "multimap_gt_max", "unmapped")
+class_order <- c(priority, "construct", "mapped_unannotated", "multimap_gt_max", "unmapped")
 counts_wide <- dcast(counts_long, class ~ sample, value.var = "count", fill = 0)
 counts_wide[, class := factor(class, levels = intersect(class_order, class))]
 setorder(counts_wide, class)
 counts_wide[, class := as.character(class)]
 
-# composition per sample (percent of total assigned per sample)
-comp <- copy(counts_wide)
-tot <- colSums(as.matrix(comp[, -1, with = FALSE]))
-comp[, (samples) := lapply(samples, function(s) 100 * comp[[s]] / max(tot[[s]], 1))]
+# One colour per class for every composition view, keyed by the full class list
+# so a class keeps its colour when the view drops other classes.
+CLASS_PAL <- corona_pal(class_order)
 
-comp_wide <- data.table(sample_id = samples)
-for (cl in comp$class) comp_wide[[cl]] <- as.numeric(unlist(comp[class == cl, ..samples]))
-setnames(comp_wide, c("sample_id", comp$class))
-comp_wide <- merge(data.table(sample_id = samples,
-                              condition = as.character(meta$condition),
-                              norm_group = as.character(meta$norm_group)),
-                   comp_wide, by = "sample_id")
-
-# per-contrast delta on composition
-delta_rows <- list()
-for (i in seq_len(nrow(con))) {
-  r <- con[i]
-  variable <- as.character(r$variable)
-  grp <- meta[norm_group == r$norm_group]
-  ref <- as.character(grp$sample_id[grp[[variable]] == r$reference])
-  trt <- as.character(grp$sample_id[grp[[variable]] == r$treatment])
-  if (length(ref) == 0 || length(trt) == 0) next
-  for (cl in comp$class) {
-    mr <- mean(comp_wide[[cl]][comp_wide$sample_id %in% ref])
-    mt <- mean(comp_wide[[cl]][comp_wide$sample_id %in% trt])
-    delta_rows[[length(delta_rows) + 1]] <- data.table(
-      contrast_id = r$contrast_id, category = cl, mean_ref = mr, mean_trt = mt, delta_pp = mt - mr)
-  }
+# Three composition denominators. Each view keeps only its own classes and
+# rescales them to 100 %:
+#   endogenous - every read except the construct (the default view)
+#   all        - every read (construct included)
+#   annotated  - only reads assigned to an annotated class
+annotated_classes <- setdiff(class_order, c("construct", "mapped_unannotated", "multimap_gt_max", "unmapped"))
+all_classes <- counts_wide$class
+view_sets <- list(
+  endogenous = setdiff(all_classes, "construct"),
+  all        = all_classes,
+  annotated  = intersect(annotated_classes, all_classes)
+)
+counts_m <- as.matrix(counts_wide[, ..samples]); rownames(counts_m) <- counts_wide$class
+view_denoms <- lapply(view_sets, function(cl) colSums(counts_m[cl, , drop = FALSE]))
+comp_views <- lapply(names(view_sets), function(v) {
+  cv <- copy(counts_wide)[class %in% view_sets[[v]]]
+  cv[, (samples) := lapply(samples, function(s) 100 * cv[[s]] / max(view_denoms[[v]][[s]], 1))]
+  cv
+})
+names(comp_views) <- names(view_sets)
+comp_wide_of <- function(cv) {
+  w <- data.table(sample_id = samples)
+  for (cl in cv$class) w[[cl]] <- as.numeric(unlist(cv[class == cl, ..samples]))
+  setnames(w, c("sample_id", cv$class))
+  merge(data.table(sample_id = samples,
+                   condition = as.character(meta$condition),
+                   norm_group = as.character(meta$norm_group)), w, by = "sample_id")
 }
-comp_delta <- if (length(delta_rows) > 0) rbindlist(delta_rows) else
-  data.table(contrast_id = character(), category = character(), mean_ref = numeric(),
-             mean_trt = numeric(), delta_pp = numeric())
+comp_wide_views <- lapply(comp_views, comp_wide_of)
+# Main view (the report default) = endogenous denominator.
+comp_wide  <- comp_wide_views$endogenous
+view_names <- names(comp_wide_views)
+
+# Per-contrast delta on composition, per denominator.
+make_delta <- function(cw) {
+  rows <- list()
+  for (i in seq_len(nrow(con))) {
+    r <- con[i]
+    variable <- as.character(r$variable)
+    grp <- meta[norm_group == r$norm_group]
+    ref <- as.character(grp$sample_id[grp[[variable]] == r$reference])
+    cmp <- as.character(grp$sample_id[grp[[variable]] == r$treatment])
+    if (length(ref) == 0 || length(cmp) == 0) next
+    for (cl in setdiff(names(cw), c("sample_id", "condition", "norm_group"))) {
+      mr <- mean(cw[[cl]][cw$sample_id %in% ref]); mt <- mean(cw[[cl]][cw$sample_id %in% cmp])
+      rows[[length(rows) + 1]] <- data.table(contrast_id = r$contrast_id, category = cl,
+                                             mean_reference = mr, mean_comparison = mt, delta_pp = mt - mr)
+    }
+  }
+  if (length(rows) > 0) rbindlist(rows) else
+    data.table(contrast_id = character(), category = character(), mean_reference = numeric(),
+               mean_comparison = numeric(), delta_pp = numeric())
+}
+comp_delta       <- make_delta(comp_wide)                     # endogenous (main)
+comp_delta_views <- rbindlist(lapply(view_names, function(v) {
+  d <- make_delta(comp_wide_views[[v]]); if (nrow(d) > 0) d[, view := v]; d
+}), fill = TRUE)
+# Long table: percent of each class per sample in the three views.
+comp_by_sample_views <- rbindlist(lapply(view_names, function(v) {
+  m <- melt(comp_views[[v]], id.vars = "class", variable.name = "sample_id", value.name = "pct")
+  m[, view := v]
+  merge(m, data.table(sample_id = samples, condition = as.character(meta$condition),
+                      norm_group = as.character(meta$norm_group)), by = "sample_id")
+}), fill = TRUE)
+setnames(comp_by_sample_views, "class", "category")
 
 # ------------------------------------------------------------------------
 # comparison vs phase-1 estimates (per sample)
@@ -475,13 +627,52 @@ if (isTRUE(opt$run_de)) for (cl in de_classes) run_de_class(cl)
 # Outputs
 # ------------------------------------------------------------------------
 dir.create("deliverables/biotype", recursive = TRUE, showWarnings = FALSE)
+dir.create("deliverables/qc",     recursive = TRUE, showWarnings = FALSE)
 dir.create("raw/biotype/feature_counts", recursive = TRUE, showWarnings = FALSE)
 
 fwrite(counts_wide, "deliverables/biotype/biotype_counts.tsv", sep = "\t", quote = FALSE)
-fwrite(comp_wide,  "deliverables/biotype/biotype_composition.tsv", sep = "\t", quote = FALSE, na = "")
+# Endogenous view only; the full set of classes is in composition_by_sample_3views.tsv.
+fwrite(comp_wide,  "deliverables/biotype/biotype_composition_endogenous.tsv", sep = "\t", quote = FALSE, na = "")
 fwrite(comp_delta, "deliverables/biotype/composition_delta.tsv", sep = "\t", quote = FALSE, na = "")
 fwrite(cmp,        "deliverables/biotype/biotype_comparison.tsv", sep = "\t", quote = FALSE, na = "")
 fwrite(rbindlist(all_stats, fill = TRUE), "raw/biotype/alignment_stats.tsv", sep = "\t", quote = FALSE)
+
+# Construct false-positive audit: the M6 class each construct read would have had
+# without the construct label. `unmapped` is always present and pct_of_construct
+# sums to 100 per sample.
+fp_out <- if (length(all_fp) > 0) rbindlist(all_fp, fill = TRUE) else
+  data.table(sample_id = character(), class = character(), n_construct = numeric(), pct_of_construct = numeric())
+setorder(fp_out, sample_id, class)
+fwrite(fp_out, "deliverables/qc/construct_fp_audit.tsv", sep = "\t", quote = FALSE, na = "")
+
+# Top unassigned sequences (unmapped / multimap_gt_max / mapped_unannotated):
+# per sample and, aggregated, per norm_group, so the report can show what the
+# unassignable reads actually are.
+if (length(all_top_un) > 0) {
+  tu_s <- rbindlist(all_top_un, fill = TRUE)
+  tu_s[, total := as.numeric(sample_total[as.character(sample_id)])]
+  tu_s[, pct_of_passed := 100 * reads / total]
+  tu_s[, total := NULL]
+  setcolorder(tu_s, c("sample_id", "class", "rank", "sequence", "length", "reads", "pct_of_passed"))
+  setorder(tu_s, sample_id, class, rank)
+  fwrite(tu_s, "deliverables/biotype/top_unassigned_sequences.tsv", sep = "\t", quote = FALSE, na = "")
+
+  tot_by_group <- data.table(sample_id = names(sample_total), total = as.numeric(sample_total))
+  tot_by_group <- merge(tot_by_group, meta[, .(sample_id, norm_group)], by = "sample_id")
+  tot_by_group <- tot_by_group[, .(total = sum(total)), by = norm_group]
+
+  tu_g <- merge(tu_s[, .(sample_id, class, sequence, length, reads)],
+                meta[, .(sample_id, norm_group)], by = "sample_id")
+  tu_g <- tu_g[, .(reads = sum(reads)), by = .(norm_group, class, sequence, length)]
+  tu_g <- merge(tu_g, tot_by_group, by = "norm_group")
+  setorder(tu_g, norm_group, class, -reads)
+  tu_g <- tu_g[, head(.SD, 5L), by = .(norm_group, class)]
+  tu_g[, rank := seq_len(.N), by = .(norm_group, class)]
+  tu_g[, pct_of_passed := 100 * reads / total]
+  tu_g[, total := NULL]
+  setcolorder(tu_g, c("norm_group", "class", "rank", "sequence", "length", "reads", "pct_of_passed"))
+  fwrite(tu_g, "deliverables/biotype/top_unassigned_sequences_by_group.tsv", sep = "\t", quote = FALSE, na = "")
+}
 
 # Top 'unknown' sequences labelled with the biotype class, keeping the phase-1 rank
 # and abundance so the report can show that 'unknown' is not necessarily junk.
@@ -505,45 +696,72 @@ if (nrow(feat_long) > 0) {
 }
 
 # ------------------------------------------------------------------------
-# Composition stacked bars: four views (per sample / group mean, x percent / counts)
+# Composition tables and stacked bars. Each view has its own class set; the
+# percent and count figures both use the denominator of that view.
 # ------------------------------------------------------------------------
-CLASSES <- setdiff(names(comp_wide), c("sample_id", "condition", "norm_group"))
+fwrite(comp_by_sample_views[, .(sample_id, norm_group, condition, view, category, pct)],
+       "deliverables/biotype/composition_by_sample_3views.tsv", sep = "\t", quote = FALSE, na = "")
+fwrite(comp_delta_views[, .(contrast_id, view, category, mean_reference, mean_comparison, delta_pp)],
+       "deliverables/biotype/composition_delta_3views.tsv", sep = "\t", quote = FALSE, na = "")
 
-pct_sample <- melt(comp_wide, id.vars = c("sample_id", "condition", "norm_group"),
-                   measure.vars = CLASSES, variable.name = "category", value.name = "value")
-pct_sample[, x := factor(sample_id, levels = sort(unique(as.character(sample_id))))]
-pct_group <- pct_sample[, .(value = mean(value)), by = .(norm_group, category)]
-pct_group[, x := factor(norm_group, levels = sort(unique(as.character(norm_group))))]
-
-cnt_sample <- melt(counts_wide, id.vars = "class", variable.name = "sample_id", value.name = "value")
-setnames(cnt_sample, "class", "category")
-cnt_sample <- merge(cnt_sample, meta[, .(sample_id, norm_group)], by = "sample_id")
-cnt_sample[, x := factor(sample_id, levels = sort(unique(as.character(sample_id))))]
-cnt_group <- cnt_sample[, .(value = mean(value)), by = .(norm_group, category)]
-cnt_group[, x := factor(norm_group, levels = sort(unique(as.character(norm_group))))]
-
-stack_bar <- function(dt, ylab) {
+stack_bar <- function(dt, ylab, levels) {
   dt <- copy(dt)
-  dt[, category := factor(category, levels = CLASSES)]
+  dt[, category := factor(category, levels = levels)]
   ggplot(dt, aes(x, value, fill = category)) +
     geom_col() + coord_flip() +
-    scale_fill_manual(values = corona_pal(CLASSES)) +
+    scale_fill_manual(values = CLASS_PAL[levels]) +
     labs(x = NULL, y = ylab, fill = NULL) + theme_bw()
 }
-views <- list(
-  by_sample_pct    = stack_bar(pct_sample, "percent of reads"),
-  by_group_pct     = stack_bar(pct_group,  "mean percent of reads"),
-  by_sample_counts = stack_bar(cnt_sample, "reads"),
-  by_group_counts  = stack_bar(cnt_group,  "mean reads")
-)
-for (nm in names(views)) {
-  ggsave(file.path("deliverables/biotype", paste0("composition_stacked_bar_", nm, ".pdf")),
-         views[[nm]], width = 9, height = 10, device = "pdf")
-  ggsave(file.path("deliverables/biotype", paste0("composition_stacked_bar_", nm, ".png")),
-         views[[nm]], width = 9, height = 10, dpi = 150)
+save_stack <- function(p, stem) {
+  ggsave(file.path("deliverables/biotype", paste0(stem, ".pdf")), p, width = 9, height = 10, device = "pdf")
+  ggsave(file.path("deliverables/biotype", paste0(stem, ".png")), p, width = 9, height = 10, dpi = 150)
 }
-# Backward-compatible name = the per-sample percent view.
-ggsave("deliverables/biotype/composition_stacked_bar.pdf", views$by_sample_pct, width = 9, height = 10, device = "pdf")
-ggsave("deliverables/biotype/composition_stacked_bar.png", views$by_sample_pct, width = 9, height = 10, dpi = 150)
+
+# Percent views, one figure per denominator. Each view has its own class set, so
+# the levels follow the view while the colours stay keyed by CLASS_PAL.
+for (v in view_names) {
+  cw   <- comp_wide_views[[v]]
+  levs <- intersect(class_order, setdiff(names(cw), c("sample_id", "condition", "norm_group")))
+  m    <- melt(cw, id.vars = c("sample_id", "condition", "norm_group"),
+               measure.vars = levs, variable.name = "category", value.name = "value")
+  m[, x := factor(sample_id, levels = sort(unique(as.character(sample_id))))]
+  g  <- m[, .(value = mean(value)), by = .(norm_group, category)]
+  g[, x := factor(norm_group, levels = sort(unique(as.character(norm_group))))]
+  save_stack(stack_bar(m, "percent of reads",      levs), paste0("composition_stacked_bar_by_sample_pct_", v))
+  save_stack(stack_bar(g, "mean percent of reads", levs), paste0("composition_stacked_bar_by_group_pct_", v))
+}
+
+# Count views for the same class sets: the bar height is the view's denominator.
+for (v in view_names) {
+  cnt  <- counts_wide[class %in% view_sets[[v]]]
+  levs <- intersect(class_order, cnt$class)
+  cnt_sample <- melt(cnt, id.vars = "class", variable.name = "sample_id", value.name = "value")
+  setnames(cnt_sample, "class", "category")
+  cnt_sample <- merge(cnt_sample, meta[, .(sample_id, norm_group)], by = "sample_id")
+  cnt_sample[, x := factor(sample_id, levels = sort(unique(as.character(sample_id))))]
+  cnt_group <- cnt_sample[, .(value = mean(value)), by = .(norm_group, category)]
+  cnt_group[, x := factor(norm_group, levels = sort(unique(as.character(norm_group))))]
+  save_stack(stack_bar(cnt_sample, "reads",      levs), paste0("composition_stacked_bar_by_sample_counts_", v))
+  save_stack(stack_bar(cnt_group,  "mean reads", levs), paste0("composition_stacked_bar_by_group_counts_", v))
+}
+
+# ------------------------------------------------------------------------
+# Composition delta (endogenous view), per-contrast percentage points
+# ------------------------------------------------------------------------
+if (nrow(comp_delta) > 0) {
+  wf <- copy(comp_delta)
+  wf[, category := factor(category, levels = intersect(class_order, unique(category)))]
+  wf_levs <- levels(wf$category)
+  p_wf <- ggplot(wf, aes(category, delta_pp, fill = category)) +
+    geom_col() +
+    geom_hline(yintercept = 0, colour = "grey30", linewidth = 0.3) +
+    coord_flip() +
+    facet_wrap(~ contrast_id, scales = "free_x") +
+    scale_fill_manual(values = CLASS_PAL[wf_levs], guide = "none") +
+    labs(x = NULL, y = "delta (percentage points, comparison group - reference group)") +
+    theme_bw()
+  ggsave("deliverables/biotype/composition_delta_waterfall.pdf", p_wf, width = 10, height = 8, device = "pdf")
+  ggsave("deliverables/biotype/composition_delta_waterfall.png", p_wf, width = 10, height = 8, dpi = 150)
+}
 
 message(sprintf("biotype_full ok: %d classes, %d samples.", nrow(counts_wide), length(samples)))

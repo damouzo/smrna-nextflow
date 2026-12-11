@@ -55,13 +55,13 @@ workflow {
     def thr_keys = ['count_source', 'isomir_exclude_variants', 'isomir_max_shift_5p',
                     'isomir_max_shift_3p', 'isomir_min_len', 'qc_min_mirna_frac',
                     'qc_max_trna_frac', 'qc_max_rrna_frac', 'qc_min_mirna_reads',
-                    'qc_max_dominant_frac', 'qc_max_adapter_frac',
+                    'qc_max_dominant_frac', 'qc_max_adapter_frac', 'qc_max_construct_frac',
                     'min_cpm', 'min_total_count', 'alpha',
                     'lfc_flag', 'venn_max', 'shrink_type', 'n_top_var', 'isomir_min_reads',
                     'min_sig_mirnas', 'mirtarbase_evidence', 'min_target_genes', 'seed',
                     'trim3p', 'bowtie_mismatches',
                     'bowtie_max_hits', 'min_overlap_frac', 'probe_mismatches',
-                    'probe_min_len', 'probe_top_unknown_n', 'probe_top_hits_n',
+                    'probe_min_frac', 'probe_min_len', 'probe_top_unknown_n', 'probe_top_hits_n',
                     'de_classes', 'biotype_run_de']
     new File(run_info_dir, "thresholds_used.tsv").text =
         "parameter\tvalue\n" + thr_keys.findAll { k -> params[k] != null }
@@ -114,18 +114,24 @@ workflow {
         ch_nfcore_dir,
         VALIDATE_INPUTS.out.samplesheet,
         file("${projectDir}/bin/build_counts.R"),
+        file("${projectDir}/bin/construct_match.R"),
         params.isomir_exclude_variants,
         params.isomir_max_shift_5p,
         params.isomir_max_shift_3p,
         params.isomir_min_len,
         params.min_cpm,
-        params.min_total_count
+        params.min_total_count,
+        params.probe_sequences ?: '',
+        params.probe_file ?: '',
+        params.probe_mismatches,
+        params.probe_min_frac
     )
 
     // ---- QC and composition (bin/qc_composition.R) ------------------------
     QC_COMPOSITION(
         BUILD_COUNTS.out.qc_table,
         BUILD_COUNTS.out.read_funnel,
+        BUILD_COUNTS.out.construct_by_probe,
         VALIDATE_INPUTS.out.samplesheet,
         VALIDATE_INPUTS.out.contrasts,
         file("${projectDir}/bin/qc_composition.R"),
@@ -134,6 +140,7 @@ workflow {
         params.qc_max_rrna_frac,
         params.qc_min_mirna_reads,
         params.qc_max_dominant_frac,
+        params.qc_max_construct_frac,
         params.seed
     )
 
@@ -151,11 +158,11 @@ workflow {
         .combine(VALIDATE_INPUTS.out.contrasts)
         .combine(BUILD_COUNTS.out.counts_mirtop)
         .combine(BUILD_COUNTS.out.counts_mature)
-        .combine(QC_COMPOSITION.out.flagged_samples)
+        .combine(QC_COMPOSITION.out.qc_flagged_samples)
 
     ch_deseq_input = ch_groups
         .combine(ch_deseq_files)
-        .map { g, meta, con, cm, cmat, flagged -> tuple(g, meta, con, cm, cmat, flagged, file("${projectDir}/bin/deseq2_group.R")) }
+        .map { g, meta, con, cm, cmat, qc_flagged -> tuple(g, meta, con, cm, cmat, qc_flagged, file("${projectDir}/bin/deseq2_group.R")) }
 
     DESEQ2_GROUP(
         ch_deseq_input,
@@ -171,11 +178,15 @@ workflow {
     )
 
     // ---- Summarize DE (bin/summarize_de.R) --------------------------------
+    // The expected sensitivity names are passed in; summarize_de.R fails on any
+    // other raw/deseq2/sens_* directory instead of silently summarising stale runs.
+    def de_expected_runs = 'main,sens_condition,sens_mature,sens_no_qc_flagged'
     SUMMARIZE_DE(
         file("${projectDir}/bin/summarize_de.R"),
         DESEQ2_GROUP.out.done.collect(),
         params.outdir,
-        params.alpha
+        params.alpha,
+        de_expected_runs
     )
 
     // ---- Cross-contrast comparison (bin/contrast_comparison.R) ------------
@@ -200,6 +211,7 @@ workflow {
             file(params.ncrna_bed),
             file(params.genome_fasta),
             file("${projectDir}/bin/biotype_full.R"),
+            file("${projectDir}/bin/construct_match.R"),
             params.bowtie_index ?: '',
             params.trim3p,
             params.bowtie_mismatches,
@@ -214,7 +226,11 @@ workflow {
             params.lfc_flag,
             params.shrink_type,
             params.batch_col ?: '',
-            params.seed
+            params.seed,
+            params.probe_sequences ?: '',
+            params.probe_file ?: '',
+            params.probe_mismatches,
+            params.probe_min_frac
         )
     }
 

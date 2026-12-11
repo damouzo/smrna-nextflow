@@ -4,7 +4,7 @@
 
 /*
  * HTML reports (report.Rmd via render_reports.R).
- * Renders one run report and one report per contrast; reads only the published
+ * Renders the run report; reads only the published
  * outdir and fails if a phase-1 file is missing.
  */
 

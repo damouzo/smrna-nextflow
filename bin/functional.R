@@ -165,10 +165,12 @@ for (cid in cids) {
         contrast_id = cid, mirna = no_target, reason = "no_target_at_evidence")
     }
 
-    per_mir <- tg[direction == dir, .(n_targets = uniqueN(entrez_id)), by = mirna]
+    per_mir <- tg[direction == dir, .(n_targets = uniqueN(entrez_id),
+                                      targets = paste(sort(unique(ifelse(is.na(target_gene), entrez_id, target_gene))), collapse = ",")),
+                  by = mirna]
     if (nrow(per_mir) > 0) {
       per_mir[, `:=`(contrast_id = cid, direction = dir)]
-      setcolorder(per_mir, c("contrast_id", "direction", "mirna", "n_targets"))
+      setcolorder(per_mir, c("contrast_id", "direction", "mirna", "n_targets", "targets"))
       setorder(per_mir, -n_targets, mirna)
       per_mirna_all[[length(per_mirna_all) + 1]] <- per_mir
     }
@@ -228,7 +230,7 @@ fwrite(targets, "deliverables/functional/targets.tsv", sep = "\t", quote = FALSE
 
 per_mirna <- if (length(per_mirna_all) > 0) rbindlist(per_mirna_all) else
   data.table(contrast_id = character(), direction = character(), mirna = character(),
-             n_targets = integer())
+             n_targets = integer(), targets = character())
 fwrite(per_mirna, "deliverables/functional/targets_per_mirna.tsv", sep = "\t", quote = FALSE, na = "")
 
 unmatched <- if (length(unmatched_all) > 0) rbindlist(unmatched_all) else
@@ -250,11 +252,13 @@ if (length(fig_rows) > 0) {
   # instead of a single, cramped facet.
   for (cid in unique(fr$contrast_id)) {
     sub <- fr[contrast_id == cid]
+    sub[, direction := factor(direction, levels = c("up", "down"))]
     sub[, label := sprintf("%s (%s)", term, direction)]
     sub[, label := factor(label, levels = rev(unique(label[order(direction, p_adjust)])))]
     p <- ggplot(sub, aes(-log10(p_adjust), label, fill = direction)) +
       geom_col() +
-      labs(x = "-log10(p.adjust)", y = NULL, fill = NULL,
+      scale_fill_manual(values = c(up = "#d73027", down = "#4575b4")) +
+      labs(x = "-log10(p.adjust)", y = NULL, fill = "direction",
            title = sprintf("Top GO BP terms - %s", cid)) +
       theme_bw()
     ggsave(file.path("deliverables/functional", paste0("ora_top_terms_", cid, ".pdf")),

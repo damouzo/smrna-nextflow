@@ -44,10 +44,21 @@ ncrna_bed:    null
 bowtie_index: null
 trim3p: 0
 
-# Read probes (optional): set probe_file to a probes.tsv and/or
-# probe_top_unknown_n > 0 to count reads derived from given constructs.
+# Construct / read probes (optional). The simplest way is `probe_sequences`:
+# paste one 'id sequence' per line. A read is `construct` when it contains a
+# stretch of a probe (or of its reverse complement) of at least probe_min_frac of
+# the probe length, with at most probe_mismatches substitutions; both ends of the
+# read are free, so 5' trimming and 3' T-tails are absorbed. The composition then
+# adds an endogenous denominator (construct removed) and LOW_MIRNA_FRAC is
+# computed on it. Empty (null) = no construct, nothing changes.
+# You can also pass a probes.tsv with columns probe_id, sequence via probe_file.
+probe_sequences: null
+#  shDDX41_1 TTGATGACGTGCTGGATGTTTT
+#  shDDX41_2 CAAGGGCACTCTTAGCATTTT
+#  Scramble   AGGGCGACTTAACCTTAGGTTTT
 probe_file: null
-probe_mismatches: 0
-probe_min_len: 18
-probe_top_unknown_n: 0
-probe_top_hits_n: 20
+probe_mismatches: 1     # 0 or 1; substitutions allowed in the matched probe stretch
+probe_min_frac: 0.8     # minimum stretch of a probe, as a fraction of its length
+probe_min_len: 18       # READ_PROBES only: minimum probe substring length
+probe_top_unknown_n: 0  # READ_PROBES only: top N 'unknown' sequences per sample
+probe_top_hits_n: 20    # READ_PROBES only: top N reads per sample and probe

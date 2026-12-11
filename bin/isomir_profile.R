@@ -96,19 +96,19 @@ for (i in seq_len(nrow(con))) {
   r <- con[i]
   grp <- meta[norm_group == r$norm_group]
   ref <- intersect(as.character(grp$sample_id[grp[[as.character(r$variable)]] == r$reference]), colnames(wide5))
-  trt <- intersect(as.character(grp$sample_id[grp[[as.character(r$variable)]] == r$treatment]), colnames(wide5))
-  if (length(ref) < 2 || length(trt) < 2) next
+  cmp <- intersect(as.character(grp$sample_id[grp[[as.character(r$variable)]] == r$treatment]), colnames(wide5))
+  if (length(ref) < 2 || length(cmp) < 2) next
   rows <- list()
   for (mir in wide5$mirna) {
     a <- logit(as.numeric(wide5[mirna == mir, ..ref]))
-    b <- logit(as.numeric(wide5[mirna == mir, ..trt]))
+    b <- logit(as.numeric(wide5[mirna == mir, ..cmp]))
     a <- a[is.finite(a)]; b <- b[is.finite(b)]
     if (length(a) < 2 || length(b) < 2) next
     tt <- tryCatch(t.test(a, b), error = function(e) NULL)
     rows[[length(rows) + 1]] <- data.table(
       contrast_id = r$contrast_id, mirna = mir,
-      n_ref = length(a), n_trt = length(b),
-      mean_ref = mean(a), mean_trt = mean(b), delta = mean(b) - mean(a),
+      n_reference = length(a), n_comparison = length(b),
+      mean_reference = mean(a), mean_comparison = mean(b), delta = mean(b) - mean(a),
       t_stat = if (is.null(tt)) NA_real_ else unname(tt$statistic),
       p_value = if (is.null(tt)) NA_real_ else tt$p.value)
   }
@@ -194,10 +194,44 @@ overall <- data.table(
   added_3p   = colSums(a3) / colSums(tot)
 )
 ol <- melt(overall, id.vars = "sample_id", variable.name = "category", value.name = "frac")
-ol[, sample_id := factor(sample_id, levels = sort(unique(as.character(sample_id))))]
-p <- ggplot(ol, aes(sample_id, frac, fill = category)) + geom_col() + coord_flip() +
-  labs(x = NULL, y = "fraction of reads", fill = NULL) + theme_bw()
+ol[, category := factor(category, levels = c("canonical", "shift_5p", "shift_3p", "added_3p"))]
+
+# per sample
+p <- ggplot(ol, aes(factor(sample_id, levels = sort(unique(sample_id))), frac, fill = category)) +
+  geom_col() + coord_flip() + labs(x = NULL, y = "fraction of reads", fill = NULL) + theme_bw()
 ggsave("deliverables/isomir/isomir_fraction_stacked_bar.pdf", p, width = 9, height = 10, device = "pdf")
 ggsave("deliverables/isomir/isomir_fraction_stacked_bar.png", p, width = 9, height = 10, dpi = 150)
+
+# group mean
+ol_g <- merge(ol, meta[, .(sample_id, norm_group)], by = "sample_id")
+ol_g <- ol_g[, .(frac = mean(frac)), by = .(norm_group, category)]
+p_g <- ggplot(ol_g, aes(factor(norm_group, levels = sort(unique(norm_group))), frac, fill = category)) +
+  geom_col() + coord_flip() + labs(x = NULL, y = "mean fraction of reads", fill = NULL) + theme_bw()
+ggsave("deliverables/isomir/isomir_fraction_stacked_bar_by_group.pdf", p_g, width = 7, height = 6, device = "pdf")
+ggsave("deliverables/isomir/isomir_fraction_stacked_bar_by_group.png", p_g, width = 7, height = 6, dpi = 150)
+
+# by contrast: mean fraction per category, reference vs comparison
+side_rows <- list()
+for (i in seq_len(nrow(con))) {
+  r <- con[i]
+  grp <- meta[norm_group == r$norm_group]
+  for (sd in list(c("reference", as.character(r$reference)), c("comparison", as.character(r$treatment)))) {
+    ids <- as.character(grp$sample_id[as.character(grp[[as.character(r$variable)]]) == sd[2]])
+    sel <- ol[sample_id %in% ids]
+    if (nrow(sel) == 0) next
+    m <- sel[, .(frac = mean(frac)), by = category]
+    m[, `:=`(contrast_id = as.character(r$contrast_id), side = sd[1])]
+    side_rows[[length(side_rows) + 1]] <- m
+  }
+}
+if (length(side_rows) > 0) {
+  sc <- rbindlist(side_rows)
+  sc[, side := factor(side, levels = c("reference", "comparison"))]
+  p_c <- ggplot(sc, aes(side, frac, fill = category)) + geom_col() +
+    facet_wrap(~ contrast_id) +
+    labs(x = NULL, y = "mean fraction of reads", fill = NULL) + theme_bw()
+  ggsave("deliverables/isomir/isomir_fraction_by_contrast.pdf", p_c, width = 12, height = 8, device = "pdf")
+  ggsave("deliverables/isomir/isomir_fraction_by_contrast.png", p_c, width = 12, height = 8, dpi = 150)
+}
 
 message(sprintf("isomir_profile ok: %d isomiRs, %d profile rows.", nrow(counts_iso), nrow(profile)))

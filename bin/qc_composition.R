@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# QC flags and mirTrace composition. Samples are flagged, never excluded.
+# QC flags, annotation flags and mirTrace composition.
 
 suppressPackageStartupMessages({
   library(optparse)
@@ -12,11 +12,15 @@ option_list <- list(
   make_option("--read_funnel", type = "character", help = "read_funnel_base.tsv [required]"),
   make_option("--samplesheet", type = "character", help = "samplesheet_validated.csv [required]"),
   make_option("--contrasts", type = "character", help = "contrasts_validated.csv [required]"),
+  make_option("--construct_by_probe", type = "character", default = NULL,
+              help = "construct_by_probe.tsv from build_counts.R [optional]"),
   make_option("--qc_min_mirna_frac", type = "double", help = "LOW_MIRNA_FRAC threshold, fraction [required]"),
   make_option("--qc_max_trna_frac", type = "double", help = "HIGH_TRNA_FRAC threshold, fraction [required]"),
   make_option("--qc_max_rrna_frac", type = "double", help = "HIGH_RRNA_FRAC threshold, fraction [required]"),
   make_option("--qc_min_mirna_reads", type = "double", help = "LOW_DEPTH threshold, miRNA reads [required]"),
-  make_option("--qc_max_dominant_frac", type = "double", help = "DOMINANT_SEQ threshold, fraction [required]"),
+  make_option("--qc_max_dominant_frac", type = "double", help = "DOMINANT_SEQ annotation flag threshold, fraction [required]"),
+  make_option("--qc_max_construct_frac", type = "double", default = 1,
+              help = "CONSTRUCT_FRAC annotation flag threshold, fraction [default off]"),
   make_option("--seed", type = "integer", help = "random seed [required]")
 )
 opt <- parse_args(OptionParser(option_list = option_list,
@@ -66,30 +70,33 @@ if (anyNA(funnel$sample_id)) stop("read_funnel does not cover every qc sample.",
 sid <- as.character(qc$sample_id)
 
 # ------------------------------------------------------------------------
-# Flags (marked, not excluded)
+# Flags
 # ------------------------------------------------------------------------
-# Exclusion-relevant flags: these drive flagged_samples.txt (and therefore
-# sens_no_flagged). DOMINANT_SEQ is an annotation and is added afterwards, so
-# it never enters flagged_samples.txt.
-flag_specs <- list(
-  LOW_MIRNA_FRAC = list(value = qc$mirtrace_pct_miRNA / 100, threshold = opt$qc_min_mirna_frac, lower = TRUE),
+# QC flags drive qc_flagged_samples.txt (and therefore sens_no_qc_flagged).
+# Annotation flags are informational: they are written to qc_flags.tsv and
+# qa_report.tsv, but never to qc_flagged_samples.txt. LOW_MIRNA_FRAC uses the
+# endogenous denominator when the construct is known, so it measures real miRNA
+# loss rather than dilution by the shRNA.
+mirna_frac_used <- if ("mirna_frac_endogenous" %in% names(qc)) qc$mirna_frac_endogenous / 100 else qc$mirtrace_pct_miRNA / 100
+qc_flag_specs <- list(
+  LOW_MIRNA_FRAC = list(value = mirna_frac_used, threshold = opt$qc_min_mirna_frac, lower = TRUE),
   HIGH_TRNA_FRAC = list(value = qc$mirtrace_pct_tRNA  / 100, threshold = opt$qc_max_trna_frac,  lower = FALSE),
   HIGH_RRNA_FRAC = list(value = qc$mirtrace_pct_rRNA  / 100, threshold = opt$qc_max_rrna_frac,  lower = FALSE),
   LOW_DEPTH      = list(value = qc$mirna_reads_mirtop,       threshold = opt$qc_min_mirna_reads, lower = TRUE)
 )
-flag_rows <- rbindlist(lapply(names(flag_specs), function(f) {
-  s <- flag_specs[[f]]
+qc_flag_rows <- rbindlist(lapply(names(qc_flag_specs), function(f) {
+  s <- qc_flag_specs[[f]]
   hit <- if (s$lower) which(s$value < s$threshold) else which(s$value > s$threshold)
   if (length(hit) == 0) return(NULL)
   data.table(sample_id = as.character(qc$sample_id)[hit], flag = f,
              value = s$value[hit], threshold = s$threshold)
 }))
-if (is.null(flag_rows)) flag_rows <- data.table(sample_id = character(), flag = character(),
-                                                value = numeric(), threshold = numeric())
-flagged <- sort(unique(flag_rows$sample_id))
+if (is.null(qc_flag_rows)) qc_flag_rows <- data.table(sample_id = character(), flag = character(),
+                                                      value = numeric(), threshold = numeric())
+qc_flagged <- sort(unique(qc_flag_rows$sample_id))
 
 # Annotation flag: the most abundant 'unknown' sequence dominates the sample.
-# Written to qc_flags.tsv / qa_report.tsv only, never to flagged_samples.txt.
+# Informational; never written to qc_flagged_samples.txt.
 dom_value <- funnel$top1_unknown_pct / 100
 dom_hit   <- which(dom_value > opt$qc_max_dominant_frac)
 dom_rows  <- if (length(dom_hit) == 0) {
@@ -101,15 +108,33 @@ dom_rows  <- if (length(dom_hit) == 0) {
              threshold = opt$qc_max_dominant_frac)
 }
 if (length(dom_hit) > 0) {
-  message(sprintf("qc_composition: DOMINANT_SEQ annotation on %d sample(s): %s",
+  message(sprintf("qc_composition: DOMINANT_SEQ annotation flag on %d sample(s): %s",
                   length(dom_hit), paste(sid[dom_hit], collapse = ", ")))
 }
-all_flags <- rbindlist(list(flag_rows, dom_rows), fill = TRUE)
+
+# Annotation flag: fraction of reads derived from the construct (shRNA). Like
+# DOMINANT_SEQ it is informational and never enters qc_flagged_samples.txt. Only
+# present when construct probes were configured (build_counts adds the column).
+con_rows <- data.table(sample_id = character(), flag = character(), value = numeric(), threshold = numeric())
+if ("construct_frac" %in% names(qc)) {
+  con_value <- qc$construct_frac / 100
+  con_hit   <- which(con_value > opt$qc_max_construct_frac)
+  if (length(con_hit) > 0) {
+    con_rows <- data.table(sample_id = sid[con_hit], flag = "CONSTRUCT_FRAC",
+                           value = con_value[con_hit], threshold = opt$qc_max_construct_frac)
+    message(sprintf("qc_composition: CONSTRUCT_FRAC annotation flag on %d sample(s): %s",
+                    length(con_hit), paste(sid[con_hit], collapse = ", ")))
+  }
+}
+
+all_flags <- rbindlist(list(qc_flag_rows, dom_rows, con_rows), fill = TRUE)
+all_flags[, flag_type := fifelse(flag %in% c("DOMINANT_SEQ", "CONSTRUCT_FRAC"),
+                                 "annotation", "QC")]
 
 # Two-letter codes so a sample's flag is readable in the QC figures without
 # opening qc_flags.tsv; two letters keep LOW_DEPTH and DOMINANT_SEQ apart.
 flag_abbrev <- c(LOW_MIRNA_FRAC = "LM", HIGH_TRNA_FRAC = "HT", HIGH_RRNA_FRAC = "HR",
-                 LOW_DEPTH = "LD", DOMINANT_SEQ = "DS")
+                 LOW_DEPTH = "LD", DOMINANT_SEQ = "DS", CONSTRUCT_FRAC = "CF")
 all_flags[, code := unname(flag_abbrev[as.character(flag)])]
 
 # ------------------------------------------------------------------------
@@ -135,27 +160,27 @@ for (i in seq_len(nrow(con))) {
   }
   grp <- meta[norm_group == r$norm_group]
   ref <- as.character(grp$sample_id[grp[[variable]] == r$reference])
-  trt <- as.character(grp$sample_id[grp[[variable]] == r$treatment])
-  if (length(ref) == 0 || length(trt) == 0) {
-    warning(sprintf("contrast '%s': empty reference/treatment in '%s'; skipped.", r$contrast_id, r$norm_group), call. = FALSE)
+  cmp <- as.character(grp$sample_id[grp[[variable]] == r$treatment])
+  if (length(ref) == 0 || length(cmp) == 0) {
+    warning(sprintf("contrast '%s': empty reference/comparison in '%s'; skipped.", r$contrast_id, r$norm_group), call. = FALSE)
     next
   }
   for (cat in categories) {
     mr <- mean(comp[[cat]][comp$sample_id %in% ref])
-    mt <- mean(comp[[cat]][comp$sample_id %in% trt])
+    mt <- mean(comp[[cat]][comp$sample_id %in% cmp])
     delta_rows[[length(delta_rows) + 1]] <- data.table(
       contrast_id = r$contrast_id, category = cat,
-      mean_ref = mr, mean_trt = mt, delta_pp = mt - mr
+      mean_reference = mr, mean_comparison = mt, delta_pp = mt - mr
     )
   }
 }
 comp_delta <- if (length(delta_rows) > 0) rbindlist(delta_rows) else
   data.table(contrast_id = character(), category = character(),
-             mean_ref = numeric(), mean_trt = numeric(), delta_pp = numeric())
+             mean_reference = numeric(), mean_comparison = numeric(), delta_pp = numeric())
 
 # ------------------------------------------------------------------------
-# Flag vs condition confound: if every replicate of a condition level shares a
-# flag, sens_no_flagged removes that whole level and is not informative.
+# QC flag vs condition confound: if every replicate of a condition level shares
+# a QC flag, sens_no_qc_flagged removes that whole level and is not informative.
 # ------------------------------------------------------------------------
 confound_rows <- list()
 for (i in seq_len(nrow(con))) {
@@ -166,8 +191,8 @@ for (i in seq_len(nrow(con))) {
   for (lvl in c(as.character(r$reference), as.character(r$treatment))) {
     members <- as.character(grp$sample_id[grp[[variable]] == lvl])
     if (length(members) == 0) next
-    for (f in unique(as.character(flag_rows$flag))) {
-      is_f <- members %in% as.character(flag_rows$sample_id[flag_rows$flag == f])
+    for (f in unique(as.character(qc_flag_rows$flag))) {
+      is_f <- members %in% as.character(qc_flag_rows$sample_id[qc_flag_rows$flag == f])
       if (all(is_f)) {
         confound_rows[[length(confound_rows) + 1]] <- data.table(
           contrast_id = as.character(r$contrast_id),
@@ -175,8 +200,8 @@ for (i in seq_len(nrow(con))) {
           condition_level = lvl,
           flag = f,
           n_samples = length(members),
-          n_flagged = sum(is_f),
-          note = sprintf("sens_no_flagged not informative: all %d sample(s) of level '%s' carry %s",
+          n_qc_flagged = sum(is_f),
+          note = sprintf("sens_no_qc_flagged not informative: all %d sample(s) of level '%s' carry %s",
                          length(members), lvl, f))
       }
     }
@@ -184,9 +209,9 @@ for (i in seq_len(nrow(con))) {
 }
 flag_confounds <- if (length(confound_rows) > 0) rbindlist(confound_rows) else
   data.table(contrast_id = character(), norm_group = character(), condition_level = character(),
-             flag = character(), n_samples = integer(), n_flagged = integer(), note = character())
+             flag = character(), n_samples = integer(), n_qc_flagged = integer(), note = character())
 if (nrow(flag_confounds) > 0) {
-  warning(sprintf("flag/condition confound in %d level(s); sens_no_flagged is not informative there.",
+  warning(sprintf("QC flag/condition confound in %d level(s); sens_no_qc_flagged is not informative there.",
                   nrow(flag_confounds)), call. = FALSE)
 }
 
@@ -200,32 +225,36 @@ save_plot <- function(plot, stem, width, height) {
   ggsave(paste0(stem, ".png"), plot, width = width, height = height, dpi = 150)
 }
 
+CAT_PAL <- corona_pal(categories)
+
 ov <- melt(qc, id.vars = "sample_id",
            measure.vars = c("mirtrace_pct_miRNA", "mirtrace_pct_tRNA", "mirtrace_pct_rRNA",
                             "mirtrace_pct_unknown", "mirna_reads_mirtop"))
-ov[, flagged := sample_id %in% flagged]
-# Each panel is annotated with the two-letter code of the flag it visualises, so
-# the flag is readable without opening qc_flags.tsv.
-ov_var_flag <- c(mirtrace_pct_miRNA = "LOW_MIRNA_FRAC", mirtrace_pct_tRNA = "HIGH_TRNA_FRAC",
-                 mirtrace_pct_rRNA = "HIGH_RRNA_FRAC", mirna_reads_mirtop = "LOW_DEPTH",
-                 mirtrace_pct_unknown = "DOMINANT_SEQ")
-code_lookup <- function(f) {
-  setNames(all_flags$code[all_flags$flag == f],
-           as.character(all_flags$sample_id[all_flags$flag == f]))
-}
+ov[, qc_flagged := sample_id %in% qc_flagged]
+
+# All flag codes per sample, comma-separated (e.g. "LM,LD"). QC-flagged samples
+# get a red label with every code they carry; annotation-only samples get a
+# black label. The colour says which kind of flag drove the label.
+sample_codes <- all_flags[, .(code = paste(code, collapse = ",")), by = sample_id]
+label_map    <- setNames(as.character(sample_codes$code), as.character(sample_codes$sample_id))
+qc_samples   <- unique(as.character(qc_flag_rows$sample_id))
+ann_only     <- setdiff(unique(as.character(all_flags[flag_type == "annotation", sample_id])), qc_samples)
+ov[, label_qc  := ifelse(sample_id %in% qc_samples, unname(label_map[as.character(sample_id)]), NA_character_)]
+ov[, label_ann := ifelse(sample_id %in% ann_only,   unname(label_map[as.character(sample_id)]), NA_character_)]
+
 # One plot per QC feature; the report shows them behind a tabset.
 ov_plots <- lapply(unique(as.character(ov$variable)), function(v) {
   d <- ov[variable == v]
-  cmap <- code_lookup(ov_var_flag[[v]])
-  d[, code := unname(cmap[as.character(sample_id)])]
-  ggplot(d, aes(sample_id, value, fill = flagged)) +
+  ggplot(d, aes(sample_id, value, fill = qc_flagged)) +
     geom_col() +
-    geom_text(data = d[!is.na(code)], aes(x = sample_id, y = value, label = code),
+    geom_text(data = d[!is.na(label_qc)], aes(x = sample_id, y = value, label = label_qc),
+              hjust = -0.15, size = 2.8, colour = "firebrick") +
+    geom_text(data = d[!is.na(label_ann)], aes(x = sample_id, y = value, label = label_ann),
               hjust = -0.15, size = 2.8, colour = "black") +
     coord_flip() +
     scale_fill_manual(values = c(`FALSE` = "grey60", `TRUE` = "firebrick")) +
     scale_y_continuous(expand = expansion(mult = c(0.02, 0.12))) +
-    labs(x = NULL, y = NULL, fill = "flagged", title = v) +
+    labs(x = NULL, y = NULL, fill = "QC flagged", title = v) +
     theme_bw()
 })
 names(ov_plots) <- unique(as.character(ov$variable))
@@ -235,37 +264,67 @@ comp_long[, category := factor(category, levels = categories)]
 p_stack <- ggplot(comp_long, aes(sample_id, pct, fill = category)) +
   geom_col() +
   coord_flip() +
-  scale_fill_manual(values = corona_pal(categories)) +
+  scale_fill_manual(values = CAT_PAL) +
   labs(x = NULL, y = "percent of reads", fill = NULL) +
   theme_bw()
 
-# Continuous miRNA fraction with the flag threshold drawn: marks are
-# annotations, not exclusions.
+# mirTrace composition views: group mean percent, per-sample counts and group
+# mean counts. Counts use the mirTrace-passed total from the read funnel.
+base_cnt <- funnel$reads_mirtrace_passed
+comp_cnt <- copy(comp)
+for (cat in categories) comp_cnt[[cat]] <- comp[[cat]] / 100 * base_cnt
+comp_cnt_long <- melt(comp_cnt, id.vars = c("sample_id", "condition", "norm_group"),
+                      measure.vars = categories, variable.name = "category", value.name = "value")
+comp_cnt_long[, sample_id := factor(sample_id, levels = levels(qc$sample_id))]
+comp_cnt_long[, category := factor(category, levels = categories)]
+
+comp_group_pct <- comp_long[, .(value = mean(pct)), by = .(norm_group, category)]
+comp_group_pct[, category := factor(category, levels = categories)]
+comp_group_cnt <- comp_cnt_long[, .(value = mean(value)), by = .(norm_group, category)]
+comp_group_cnt[, category := factor(category, levels = categories)]
+
+p_stack_group_pct <- ggplot(comp_group_pct, aes(norm_group, value, fill = category)) +
+  geom_col() + coord_flip() +
+  scale_fill_manual(values = CAT_PAL) +
+  labs(x = NULL, y = "mean percent of reads", fill = NULL) + theme_bw()
+p_stack_sample_cnt <- ggplot(comp_cnt_long, aes(sample_id, value, fill = category)) +
+  geom_col() + coord_flip() +
+  scale_fill_manual(values = CAT_PAL) +
+  labs(x = NULL, y = "reads", fill = NULL) + theme_bw()
+p_stack_group_cnt <- ggplot(comp_group_cnt, aes(norm_group, value, fill = category)) +
+  geom_col() + coord_flip() +
+  scale_fill_manual(values = CAT_PAL) +
+  labs(x = NULL, y = "mean reads", fill = NULL) + theme_bw()
+
+# Continuous miRNA fraction with the QC threshold drawn. Red dots are QC-flagged;
+# black labels are annotation flags on samples without a QC flag.
 qc_frac <- data.table(
   sample_id = sid,
   pct       = as.numeric(qc$mirtrace_pct_miRNA),
-  flagged   = sid %in% flagged,
-  dominant  = sid %in% as.character(dom_rows$sample_id)
+  qc_flagged = sid %in% qc_flagged
 )
+qc_frac[, label_qc  := ifelse(sample_id %in% qc_samples, unname(label_map[as.character(sample_id)]), NA_character_)]
+qc_frac[, label_ann := ifelse(sample_id %in% ann_only,   unname(label_map[as.character(sample_id)]), NA_character_)]
 qc_frac[, sample_id := factor(sample_id, levels = levels(qc$sample_id))]
-p_frac <- ggplot(qc_frac, aes(sample_id, pct, colour = flagged)) +
+p_frac <- ggplot(qc_frac, aes(sample_id, pct, colour = qc_flagged)) +
   geom_point(size = 2) +
   geom_hline(yintercept = 100 * opt$qc_min_mirna_frac, linetype = "dashed", colour = "grey30") +
-  geom_text(data = qc_frac[dominant == TRUE], aes(x = sample_id, y = pct, label = "DS"),
+  geom_text(data = qc_frac[!is.na(label_qc)], aes(x = sample_id, y = pct, label = label_qc),
             vjust = -0.8, size = 3, colour = "firebrick") +
+  geom_text(data = qc_frac[!is.na(label_ann)], aes(x = sample_id, y = pct, label = label_ann),
+            vjust = -0.8, size = 3, colour = "black") +
   coord_flip() +
   scale_colour_manual(values = c(`FALSE` = "grey40", `TRUE` = "firebrick")) +
-  labs(x = NULL, y = "% miRNA (mirTrace)", colour = "flagged",
-       caption = "dashed: LOW_MIRNA_FRAC threshold; DS: DOMINANT_SEQ annotation") +
+  labs(x = NULL, y = "% miRNA (mirTrace)", colour = "QC flagged",
+       caption = "dashed: LOW_MIRNA_FRAC threshold; red dots = QC flagged; black labels = annotation flags") +
   theme_bw()
 
 # ------------------------------------------------------------------------
 # Outputs (published by Nextflow into deliverables/qc/)
 # ------------------------------------------------------------------------
 fwrite(all_flags, "deliverables/qc/qc_flags.tsv", sep = "\t", quote = FALSE, na = "")
-# flagged_samples.txt keeps only the exclusion-relevant flags so that
-# sens_no_flagged (deseq2_group.R) and the PCA highlight are unchanged.
-writeLines(flagged, "deliverables/qc/flagged_samples.txt")
+# qc_flagged_samples.txt holds QC flags only; annotation flags never enter it.
+writeLines(qc_flagged, "deliverables/qc/qc_flagged_samples.txt")
 fwrite(flag_confounds, "deliverables/qc/flag_condition_confounds.tsv", sep = "\t", quote = FALSE, na = "")
 
 flag_by_sample <- split(as.character(all_flags$flag), as.character(all_flags$sample_id))
@@ -281,18 +340,75 @@ setcolorder(comp_out, c("sample_id", "condition", "norm_group", categories))
 fwrite(comp_out, "deliverables/qc/composition_by_sample.tsv", sep = "\t", quote = FALSE, na = "")
 fwrite(comp_delta, "deliverables/qc/composition_delta.tsv", sep = "\t", quote = FALSE, na = "")
 
-# run_info/qa_report.tsv: per-sample pass/flag summary (includes DOMINANT_SEQ).
+# run_info/qa_report.tsv: per-sample flag summary. `flags` lists every flag;
+# `qc_flags` and `annotation_flags` split them by type. `pass_qc` is driven by
+# QC flags only, so a sample carrying just annotation flags still passes.
+qc_by_sample  <- split(as.character(qc_flag_rows$flag), as.character(qc_flag_rows$sample_id))
+ann_by_sample <- split(as.character(all_flags[flag_type == "annotation", flag]),
+                       as.character(all_flags[flag_type == "annotation", sample_id]))
+n_by <- function(lst, s) { f <- lst[[s]]; if (is.null(f)) 0L else length(f) }
+paste_by <- function(lst, s) { f <- lst[[s]]; if (is.null(f) || length(f) == 0) "" else paste(f, collapse = ",") }
 dir.create("run_info", recursive = TRUE, showWarnings = FALSE)
 qa <- data.frame(
   sample_id = sid,
   condition = as.character(qc$condition),
   norm_group = as.character(qc$norm_group),
-  n_flags   = as.integer(vapply(sid, function(s) length(flag_by_sample[[s]]), integer(1))),
-  flags     = vapply(sid, function(s) paste(flag_by_sample[[s]], collapse = ","), character(1)),
-  pass_qc   = vapply(sid, function(s) length(flag_by_sample[[s]]) == 0, logical(1)),
+  n_flags            = as.integer(vapply(sid, function(s) n_by(flag_by_sample, s), integer(1))),
+  flags              = vapply(sid, function(s) paste_by(flag_by_sample, s), character(1)),
+  n_qc_flags         = as.integer(vapply(sid, function(s) n_by(qc_by_sample, s), integer(1))),
+  qc_flags           = vapply(sid, function(s) paste_by(qc_by_sample, s), character(1)),
+  n_annotation_flags = as.integer(vapply(sid, function(s) n_by(ann_by_sample, s), integer(1))),
+  annotation_flags   = vapply(sid, function(s) paste_by(ann_by_sample, s), character(1)),
+  pass_qc   = !(sid %in% qc_flagged),
   stringsAsFactors = FALSE
 )
 write.table(qa, "run_info/qa_report.tsv", sep = "\t", quote = FALSE, row.names = FALSE, na = "")
+
+# ------------------------------------------------------------------------
+# Construct probes heatmap (only when build_counts published the table)
+# ------------------------------------------------------------------------
+fmt_count <- function(x) {
+  ifelse(is.na(x), "",
+         ifelse(x >= 1e6, sprintf("%.1f M", x / 1e6),
+                ifelse(x >= 1e3, sprintf("%.1f k", x / 1e3), sprintf("%.0f", x))))
+}
+construct_heatmap <- NULL
+cprobe <- if (!is.null(opt$construct_by_probe) && file.exists(opt$construct_by_probe)) {
+  fread(opt$construct_by_probe)
+} else NULL
+if (!is.null(cprobe) && nrow(cprobe) > 0) {
+  cp <- merge(cprobe, meta[, .(sample_id, condition)], by = "sample_id", all.x = TRUE)
+  cp[is.na(condition), condition := "NA"]
+  cond_levels <- unique(as.character(meta$condition))
+  cp[, sample_id := factor(sample_id, levels = as.character(meta$sample_id))]
+  probe_levels <- unique(as.character(cprobe$probe_id[cprobe$probe_id != "ambiguous"]))
+  col_levels   <- c(probe_levels, "ambiguous", "total")
+  col_tot <- cp[, .(total_reads = sum(n_reads)), by = probe_id]
+  samp_tot <- cp[, .(n_reads = sum(n_reads), pct_passed = sum(pct_passed)),
+                 by = .(sample_id, condition)]
+  samp_tot[, probe_id := "total"]
+  cp[, probe_id := ifelse(probe_id == "ambiguous", "ambiguous", probe_id)]
+  long <- rbind(cp[, .(sample_id, condition, probe_id, n_reads, pct_passed)],
+                samp_tot[, .(sample_id, condition, probe_id, n_reads, pct_passed)], fill = TRUE)
+  long[, fill_val := ifelse(probe_id == "total", NA_real_, pct_passed)]
+  long[, label := sprintf("%.1f %% \u00b7 %s", pct_passed, fmt_count(n_reads))]
+  long[, probe_id := factor(probe_id, levels = col_levels)]
+  long[, condition := factor(condition, levels = cond_levels)]
+  setorder(long, condition, sample_id, probe_id)
+  col_tot_v <- col_tot$total_reads[match(col_levels, col_tot$probe_id)]
+  col_tot_v[is.na(col_tot_v)] <- 0
+  col_lab <- setNames(sprintf("%s (%s)", col_levels, fmt_count(col_tot_v)), col_levels)
+  col_lab["total"] <- "total"
+  construct_heatmap <- ggplot(long, aes(probe_id, sample_id, fill = fill_val)) +
+    geom_tile(colour = "white", linewidth = 0.4) +
+    geom_text(aes(label = label), size = 2.2) +
+    scale_fill_gradient(low = "white", high = "#1f77b4", trans = "sqrt",
+                        na.value = "grey92", name = "% of passed") +
+    scale_x_discrete(labels = col_lab, drop = FALSE) +
+    labs(x = NULL, y = NULL, title = "Construct reads by probe (rows grouped by condition)",
+         caption = "Each probe should only be present in its own condition; off-target cells close to zero indicate specific matching.") +
+    theme_bw() + theme(axis.text.x = element_text(angle = 45, hjust = 1))
+}
 
 # ------------------------------------------------------------------------
 # Figures (PDF + PNG) — after the tables so a plotting problem cannot lose them
@@ -302,7 +418,14 @@ for (v in names(ov_plots)) {
             width = 9, height = 8)
 }
 save_plot(p_stack,    "deliverables/qc/plots/composition_stacked_bar", width = 9, height = 10)
+save_plot(p_stack_group_pct,  "deliverables/qc/plots/composition_stacked_bar_by_group_pct", width = 9, height = 10)
+save_plot(p_stack_sample_cnt, "deliverables/qc/plots/composition_stacked_bar_by_sample_counts", width = 9, height = 10)
+save_plot(p_stack_group_cnt,  "deliverables/qc/plots/composition_stacked_bar_by_group_counts", width = 9, height = 10)
 save_plot(p_frac,     "deliverables/qc/plots/mirna_frac_continuous", width = 8, height = 10)
+if (!is.null(construct_heatmap)) {
+  save_plot(construct_heatmap, "deliverables/qc/plots/construct_by_probe_heatmap", width = 10, height = 9)
+}
 
-message(sprintf("qc_composition ok: %d flagged samples, %d flag rows (%d DOMINANT_SEQ), %d contrasts.",
-                length(flagged), nrow(all_flags), nrow(dom_rows), uniqueN(comp_delta$contrast_id)))
+message(sprintf("qc_composition ok: %d QC-flagged samples, %d QC flag rows, %d annotation flag rows (%d DOMINANT_SEQ, %d CONSTRUCT_FRAC), %d contrasts.",
+                length(qc_flagged), nrow(qc_flag_rows), nrow(dom_rows) + nrow(con_rows),
+                nrow(dom_rows), nrow(con_rows), uniqueN(comp_delta$contrast_id)))

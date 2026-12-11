@@ -75,7 +75,7 @@ signed_set <- function(cid, file) {
 
 combined_sets <- list(); combined_dirs <- list()
 lfc1_sets     <- list(); lfc1_dirs     <- list()
-tested_sets   <- list()
+tested_sets   <- list(); metrics       <- list()
 for (cid in cids) {
   sig  <- signed_set(cid, "de_significant.tsv")
   lfc1 <- signed_set(cid, "de_significant_lfc1.tsv")
@@ -85,6 +85,11 @@ for (cid in cids) {
   # which the tables mark 'NA' (distinct from '' = tested but not significant).
   dm <- read_de(cid, "de_master.tsv")
   tested_sets[[cid]] <- if (is.null(dm)) character(0) else as.character(dm$mirna)
+  # log2FC / padj per miRNA, to annotate the published membership table.
+  metrics[[cid]] <- if (is.null(dm)) NULL else list(
+    log2FC = setNames(dm$log2FC_shrunk, as.character(dm$mirna)),
+    padj   = setNames(dm$padj,         as.character(dm$mirna))
+  )
 }
 
 split_dir <- function(set, dirs, want) {
@@ -170,7 +175,7 @@ make_upset <- function(sets, title, colour) {
 # ------------------------------------------------------------------------
 # Membership tables
 # ------------------------------------------------------------------------
-write_table <- function(path, sets, dirs, mark = "1", tested = NULL) {
+write_table <- function(path, sets, dirs, mark = "1", tested = NULL, metrics = NULL) {
   keys <- sort(unique(unlist(sets, use.names = FALSE)))
   df <- data.frame(mirna = keys, stringsAsFactors = FALSE)
   for (cid in names(sets)) {
@@ -187,6 +192,12 @@ write_table <- function(path, sets, dirs, mark = "1", tested = NULL) {
       cell[not_tested] <- "NA"
     }
     df[[cid]] <- cell
+    # Per-contrast log2FC (shrunk) and padj, kept in the published TSV; NA where
+    # the miRNA was not tested in that contrast.
+    if (!is.null(metrics) && !is.null(metrics[[cid]])) {
+      df[[paste0(cid, "_log2FC")]] <- as.numeric(metrics[[cid]]$log2FC[keys])
+      df[[paste0(cid, "_padj")]]   <- as.numeric(metrics[[cid]]$padj[keys])
+    }
   }
   cellmat <- as.matrix(df[, names(sets), drop = FALSE])
   sig_cell      <- cellmat != "" & cellmat != "NA"
@@ -206,16 +217,16 @@ sub_up       <- sprintf("padj < %g & log2FC > %g (up)",   opt$alpha, opt$lfc_fla
 sub_down     <- sprintf("padj < %g & log2FC < -%g (down)", opt$alpha, opt$lfc_flag)
 
 views <- list(
-  combined = list(sets = combined_sets, dirs = combined_dirs, sub = sub_combined, colour = "#4575b4", mark = "1"),
+  combined = list(sets = combined_sets, dirs = combined_dirs, sub = sub_combined, colour = "#1a9850", mark = "1"),
   up       = list(sets = up_sets,       dirs = NULL,          sub = sub_up,       colour = "#d73027", mark = "+"),
-  down     = list(sets = down_sets,     dirs = NULL,          sub = sub_down,     colour = "#1a9850", mark = "-")
+  down     = list(sets = down_sets,     dirs = NULL,          sub = sub_down,     colour = "#4575b4", mark = "-")
 )
 
 for (vname in names(views)) {
   v <- views[[vname]]
   title <- sprintf("DE miRNAs across contrasts - %s\n%s", vname, v$sub)
   write_table(file.path(out_dir, "tables", sprintf("contrast_count_%s.tsv", vname)),
-              v$sets, v$dirs, v$mark, tested = tested_sets)
+              v$sets, v$dirs, v$mark, tested = tested_sets, metrics = metrics)
   save_plot(make_venn(v$sets, title, v$colour),
             file.path(out_dir, "plots", "venn", vname))
   save_plot(make_upset(v$sets, title, v$colour),

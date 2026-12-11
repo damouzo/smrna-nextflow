@@ -15,7 +15,7 @@ the run; nothing here is an analysis result.
 | `software_versions.tsv` | R/packages, nf-core/smrnaseq, Nextflow and the container image |
 | `run_manifest.tsv` | run date, outdir, nf-core dir and version, Nextflow version, container |
 | `deseq2_fit_summary.tsv` | per group/run/contrast: design, size-factor method, `fitType` used, expression-filter counts, `padj` NA, Cook's outliers, tested genes, and the reason a sensitivity was skipped |
-| `qa_report.tsv` | per-sample QC pass/flag summary (includes the `DOMINANT_SEQ` annotation) |
+| `qa_report.tsv` | per-sample flag summary, split into `qc_flags` and `annotation_flags` |
 | `pipeline_info/` | `params.json`, Nextflow `execution_report.html` and `execution_trace.txt` |
 
 No threshold or path is hardcoded in the code: everything in `params_used.tsv` /

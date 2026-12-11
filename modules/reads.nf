@@ -10,6 +10,7 @@ process BIOTYPE_FULL {
     label 'process_medium'
 
     publishDir "${params.outdir}", mode: 'copy', pattern: 'deliverables/biotype/**'
+    publishDir "${params.outdir}", mode: 'copy', pattern: 'deliverables/qc/construct_fp_audit.tsv'
     publishDir "${params.outdir}", mode: 'copy', pattern: 'raw/biotype/**'
 
     when:
@@ -25,6 +26,7 @@ process BIOTYPE_FULL {
     path ncrna_bed
     path genome_fasta
     path biotype_script
+    path construct_match_script
     val  bowtie_index
     val  trim3p
     val  bowtie_mismatches
@@ -40,18 +42,26 @@ process BIOTYPE_FULL {
     val  shrink_type
     val  batch_col
     val  seed
+    val  probe_sequences
+    val  probe_file
+    val  probe_mismatches
+    val  probe_min_frac
 
     output:
     path 'deliverables/biotype/**', emit: deliverables, arity: '0..*'
+    path 'deliverables/qc/construct_fp_audit.tsv', emit: construct_fp_audit
     path 'raw/biotype/**',          emit: raw, arity: '0..*'
 
     script:
     def bi = (bowtie_index && bowtie_index.toString().size() > 0) ? "--bowtie_index ${bowtie_index}" : ""
     def bc = (batch_col && batch_col.toString().size() > 0) ? "--batch_col ${batch_col}" : ""
+    def ps = (probe_sequences != null && probe_sequences.toString().trim().size() > 0) ? "--probe_sequences \"${probe_sequences}\"" : ""
+    def pf = (probe_file != null && probe_file.toString().trim().size() > 0) ? "--probe_file ${probe_file}" : ""
     """
     Rscript ${biotype_script} \\
         --nfcore_dir ${nfcore_dir} \\
         --genome_fasta ${genome_fasta} \\
+        --construct_match_script ${construct_match_script} \\
         ${bi} \\
         --gtf ${gtf} \\
         --ncrna_bed ${ncrna_bed} \\
@@ -72,6 +82,9 @@ process BIOTYPE_FULL {
         --lfc_flag ${lfc_flag} \\
         --shrink_type ${shrink_type} \\
         ${bc} \\
+        --probe_mismatches ${probe_mismatches} \\
+        --probe_min_frac ${probe_min_frac} \\
+        ${ps} ${pf} \\
         --threads ${task.cpus} \\
         --seed ${seed}
     """
