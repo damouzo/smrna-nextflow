@@ -3,9 +3,9 @@
 /*
  * smrna-nextflow — downstream small RNA-seq analysis on nf-core/smrnaseq 2.4.x results.
  *
- * Phase 1: validate inputs -> counts -> QC/composition -> PCA/DE -> summary -> report
- * Phase 2: full biotype composition
- * Phase 3: isomiRs, functional enrichment
+ * Core: validate inputs -> counts -> QC/composition -> PCA/DE -> summary -> report
+ * Optional: full biotype composition
+ * Optional: isomiRs, functional enrichment
  */
 
 nextflow.enable.dsl=2
@@ -199,7 +199,7 @@ workflow {
         params.lfc_flag
     )
 
-    // ---- Full biotype composition (phase 2, bin/biotype_full.R) -----------
+    // ---- Full biotype composition (bin/biotype_full.R) ---------------------
     if (params.run_biotype) {
         BIOTYPE_FULL(
             ch_nfcore_dir,
@@ -234,7 +234,7 @@ workflow {
         )
     }
 
-    // ---- isomiR profile (phase 3, bin/isomir_profile.R) -------------------
+    // ---- isomiR profile (bin/isomir_profile.R) -----------------------------
     if (params.run_isomir) {
         ISOMIR_PROFILE(
             BUILD_COUNTS.out.isomir_filtered,
@@ -251,7 +251,7 @@ workflow {
         )
     }
 
-    // ---- Functional enrichment (phase 3, bin/functional.R) ---------------
+    // ---- Functional enrichment (bin/functional.R) --------------------------
     // Reads the published de_master tables and a miRTarBase MTI file; a hard
     // stop without the file avoids silently skipping the requested module.
     if (params.run_functional) {
@@ -294,7 +294,7 @@ workflow {
     }
 
     // ---- Reports (bin/report.Rmd via bin/render_reports.R) — run last -----
-    // Gated by phase 1 and, when enabled, by phase 2/3 and the probes module.
+    // Gated by the core pipeline and, when enabled, by the optional modules.
     ch_report_gate = Channel.empty()
     ch_report_gate = ch_report_gate.mix(SUMMARIZE_DE.out.de_summary.collect())
     ch_report_gate = ch_report_gate.mix(CONTRAST_COMPARISON.out.comparison.collect())

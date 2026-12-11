@@ -220,9 +220,9 @@ if (nrow(flag_confounds) > 0) {
 # ------------------------------------------------------------------------
 dir.create("deliverables/qc/plots", recursive = TRUE, showWarnings = FALSE)
 
-save_plot <- function(plot, stem, width, height) {
+save_plot <- function(plot, stem, width, height, dpi = 150) {
   ggsave(paste0(stem, ".pdf"), plot, width = width, height = height, device = "pdf")
-  ggsave(paste0(stem, ".png"), plot, width = width, height = height, dpi = 150)
+  ggsave(paste0(stem, ".png"), plot, width = width, height = height, dpi = dpi)
 }
 
 CAT_PAL <- corona_pal(categories)
@@ -401,7 +401,7 @@ if (!is.null(cprobe) && nrow(cprobe) > 0) {
   col_lab["total"] <- "total"
   construct_heatmap <- ggplot(long, aes(probe_id, sample_id, fill = fill_val)) +
     geom_tile(colour = "white", linewidth = 0.4) +
-    geom_text(aes(label = label), size = 2.2) +
+    geom_text(aes(label = label), size = 3) +
     scale_fill_gradient(low = "white", high = "#1f77b4", trans = "sqrt",
                         na.value = "grey92", name = "% of passed") +
     scale_x_discrete(labels = col_lab, drop = FALSE) +
@@ -423,7 +423,9 @@ save_plot(p_stack_sample_cnt, "deliverables/qc/plots/composition_stacked_bar_by_
 save_plot(p_stack_group_cnt,  "deliverables/qc/plots/composition_stacked_bar_by_group_counts", width = 9, height = 10)
 save_plot(p_frac,     "deliverables/qc/plots/mirna_frac_continuous", width = 8, height = 10)
 if (!is.null(construct_heatmap)) {
-  save_plot(construct_heatmap, "deliverables/qc/plots/construct_by_probe_heatmap", width = 10, height = 9)
+  # 300 dpi: the per-cell counts are read off the figure in the report, so the
+  # PNG needs more resolution than the other QC plots.
+  save_plot(construct_heatmap, "deliverables/qc/plots/construct_by_probe_heatmap", width = 10, height = 9, dpi = 300)
 }
 
 message(sprintf("qc_composition ok: %d QC-flagged samples, %d QC flag rows, %d annotation flag rows (%d DOMINANT_SEQ, %d CONSTRUCT_FRAC), %d contrasts.",

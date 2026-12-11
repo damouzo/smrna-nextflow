@@ -25,7 +25,7 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
   is confounded with a condition level), `construct_by_probe.tsv` (construct reads
   per sample, probe and orientation), `construct_probe_hint.tsv` (dominant
   `unknown` sequences that match no declared probe), `construct_fp_audit.tsv`
-  (biotype module: M6 class each construct read would carry without the label),
+  (biotype module: biotype class each construct read would carry without the label),
   `composition_by_sample.tsv` and
   `composition_delta.tsv` (mirTrace RNA-type composition), `plots/`, and one
   subfolder per `norm_group` with that group's `pca_condition.{pdf,png}` and,
@@ -44,10 +44,10 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
   `mapped_unannotated`, `multimap_gt_max` and `unmapped`; the complete class set,
   including `construct`, is in `composition_by_sample_3views.tsv`),
   `composition_delta.tsv` (per-contrast percentage-point change),
-  `biotype_comparison.tsv` (M6 vs phase-1 estimates: miRNA vs mirtop, tRNA/rRNA
+  `biotype_comparison.tsv` (biotype vs mirtop/mirTrace estimates: miRNA vs mirtop, tRNA/rRNA
   vs mirTrace), `biotype_counts.tsv` (class x sample read counts),
-  `top_unknown_annotated.tsv` (the phase-1 top `unknown` sequences labelled with
-  their M6 class), `composition_stacked_bar_by_{sample,group}_{pct,counts}_{endogenous,all,annotated}.{pdf,png}` and, when
+  `top_unknown_annotated.tsv` (the top `unknown` sequences labelled with
+  their biotype class), `composition_stacked_bar_by_{sample,group}_{pct,counts}_{endogenous,all,annotated}.{pdf,png}` and, when
   `biotype_run_de` is on, `de/<class>/<contrast_id>/{de_master,de_significant}.tsv`
   (feature-level DE, with merged-locus `chr/start/end/strand` columns).
 - `probes/` — optional (read probes): `probe_summary.tsv` (reads derived from given
@@ -162,15 +162,15 @@ mean_comparison, delta_pp` — mean class percentage per level and their differe
 (percentage points, comparison minus reference). `composition_delta_3views.tsv`
 repeats the same columns for the endogenous, all and annotated views.
 
-`biotype/biotype_comparison.tsv`: per sample, M6 counts/percent vs the phase-1
-estimates — `m6_miRNA` vs `mirtop_miRNA`, `m6_tRNA` vs `mirtrace_tRNA`, `m6_rRNA`
-vs `mirtrace_rRNA`. All percentages are over the mirTrace-passed total
-(`mirtrace_total`), the same read universe M6 counts.
+`biotype/biotype_comparison.tsv`: per sample, biotype counts/percent vs the mirtop/mirTrace
+estimates — `biotype_miRNA` vs `mirtop_miRNA`, `biotype_tRNA` vs `mirtrace_tRNA`,
+`biotype_rRNA` vs `mirtrace_rRNA`. All percentages are over the mirTrace-passed total
+(`mirtrace_total`), the same read universe the biotype counts.
 
 `biotype/de/<class>/<contrast_id>/de_*.tsv`: feature-level DE per RNA class, same
 columns as the miRNA `de_*.tsv`, one row per merged annotated feature.
 
-## Column dictionary — optional phase-3 tables
+## Column dictionary — optional tables
 
 `functional/functional_summary.tsv`: `contrast_id, direction,
 n_sig_mirnas_total, n_sig_mirnas_targeted, n_target_genes, n_go_terms_tested,

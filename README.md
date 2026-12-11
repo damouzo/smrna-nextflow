@@ -56,7 +56,7 @@ treated_vs_control,condition,control,treated,groupA
 | `min_sig_mirnas` | 5 | functional module: min significant miRNAs per direction to run GO enrichment |
 | `probe_sequences`, `probe_file`, `probe_mismatches`, `probe_min_frac` | null, null, 1, 0.8 | construct reads: sequences to look up in the collapsed FASTA; the match needs a stretch of at least `probe_min_frac` of the probe length in either orientation with at most `probe_mismatches` substitutions |
 | `probe_min_len` | 18 | READ_PROBES only: minimum probe substring length in the collapsed FASTA |
-| `probe_top_unknown_n` | 0 | M9: also dump the top N `unknown` sequences per sample |
+| `probe_top_unknown_n` | 0 | read probes: also dump the top N `unknown` sequences per sample |
 
 All defaults live in `nextflow.config`.
 
@@ -80,7 +80,7 @@ wget https://ftp.ensembl.org/pub/release-115/gtf/homo_sapiens/Homo_sapiens.GRCh3
 bowtie-build --threads 8 <(zcat Homo_sapiens.GRCh38.dna_sm.primary_assembly.fa.gz) GRCh38
 
 # mirtarbase_file (run_functional): miRTarBase 2025 MTI (Release 11.0), all species (~1.7 GB).
-# The module filters to `species` and keeps functional MTIs. Pin the release in the path (D10).
+# The module filters to `species` and keeps functional MTIs. Pin the release in the path.
 # Portal: https://awi.cuhk.edu.cn/miRTarBase/downloads/ (the old mirtarbase.cuhk.edu.cn URL is
 # retired; the server rate-limits per IP, so a browser download may be needed).
 wget https://awi.cuhk.edu.cn/miRTarBase/downloads/files/11.0/miRTarBase_MTI.csv
@@ -108,7 +108,7 @@ results/
 │   ├── de/            DESeq2 per contrast: de_master.tsv, de_significant.tsv,
 │   │                  de_significant_lfc1.tsv (+ plots/), and
 │   │                  contrast_comparison/ (Venn/UpSet + membership tables)
-│   ├── probes/        optional (M9): probe_summary.tsv, probe_hits.tsv, top_unknown_by_sample.tsv
+│   ├── probes/        optional (read probes): probe_summary.tsv, probe_hits.tsv, top_unknown_by_sample.tsv
 │   ├── biotype/       optional (run_biotype): biotype_*.tsv, composition_*, de/<class>/<contrast>/
 │   ├── isomir/        optional (run_isomir): isomir_profile_by_sample.tsv, isomir_counts.tsv,
 │   │                  isomir_summary.tsv, de_isomir/<contrast>/, delta_5p_shift_*.tsv, figures

@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# isomiR profile (phase 3). Requires reads with a clean 3' end.
+# isomiR profile. Requires reads with a clean 3' end.
 
 suppressPackageStartupMessages({
   library(optparse)

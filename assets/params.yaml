@@ -24,16 +24,16 @@ lfc_flag: 1      # |log2FC_shrunk| threshold for de_significant_lfc1 and sig_lfc
 # above it, a short placeholder leaves the UpSet as the view.
 venn_max: 4
 
-# Optional phases.
-run_biotype:    false   # phase 2: full biotype composition
-run_isomir:     false   # phase 3: isomiR profile
-run_functional: false   # phase 3: miRNA target enrichment (needs mirtarbase_file)
+# Optional modules.
+run_biotype:    false   # full biotype composition
+run_isomir:     false   # isomiR profile
+run_functional: false   # miRNA target enrichment (needs mirtarbase_file)
 
-# Phase 3 (run_functional): miRTarBase MTI file for the species (hsa). Required
+# Functional enrichment (run_functional): miRTarBase MTI file for the species (hsa). Required
 # when run_functional is true; download it once and set the path.
 mirtarbase_file: null
 
-# Phase 2 references (run_biotype). genome_fasta/gtf/ncrna_bed are required;
+# Biotype references (run_biotype). genome_fasta/gtf/ncrna_bed are required;
 # bowtie_index is reused as-is when it exists (e.g. the index published by the
 # nf-core run), otherwise built once from genome_fasta. trim3p is the number of
 # nt trimmed from the 3' end of each read (0 when nf-core was run with the

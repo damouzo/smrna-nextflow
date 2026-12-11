@@ -1,11 +1,11 @@
 /*
- * Phase 3 modules and the report: report, isomiRs, functional.
+ * Report and optional modules: report, isomiRs, functional.
  */
 
 /*
  * HTML reports (report.Rmd via render_reports.R).
  * Renders the run report; reads only the published
- * outdir and fails if a phase-1 file is missing.
+ * outdir and fails if a required file is missing.
  */
 
 process REPORT {
@@ -33,7 +33,7 @@ process REPORT {
 }
 
 /*
- * miRNA target enrichment (functional.R, phase 3, run_functional).
+ * miRNA target enrichment (functional.R, run_functional).
  * Validated miRTarBase targets and GO BP over-representation per contrast and
  * direction. Reads the published de_master tables from the outdir.
  */
@@ -80,7 +80,7 @@ process FUNCTIONAL {
 }
 
 /*
- * isomiR profile (isomir_profile.R, phase 3, run_isomir).
+ * isomiR profile (isomir_profile.R, run_isomir).
  * Requires reads with a clean 3' end.
  */
 

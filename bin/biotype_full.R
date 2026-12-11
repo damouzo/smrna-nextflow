@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# Full biotype composition from the mirtrace collapsed FASTA (phase 2).
+# Full biotype composition from the mirtrace collapsed FASTA.
 # Builds annotation once, aligns every sample with bowtie, intersects with bedtools,
 # assigns each alignment to the highest-priority overlapped feature, then counts.
 
@@ -18,8 +18,8 @@ option_list <- list(
   make_option("--ncrna_bed", type = "character", help = "RNAcentral BED12 [required]"),
   make_option("--samplesheet", type = "character", help = "samplesheet_validated.csv [required]"),
   make_option("--contrasts", type = "character", help = "contrasts_validated.csv [required]"),
-  make_option("--qc_table", type = "character", help = "qc_table.tsv from phase 1 [required]"),
-  make_option("--top_unknown", type = "character", default = NULL, help = "top_unknown_sequences.tsv from phase 1 [optional]"),
+  make_option("--qc_table", type = "character", help = "qc_table.tsv from the count/QC stage [required]"),
+  make_option("--top_unknown", type = "character", default = NULL, help = "top_unknown_sequences.tsv from the count/QC stage [optional]"),
   make_option("--trim3p", type = "integer", help = "nt trimmed from 3' end [required]"),
   make_option("--bowtie_mismatches", type = "integer", help = "bowtie -v [required]"),
   make_option("--bowtie_max_hits", type = "integer", help = "max alignments kept [required]"),
@@ -109,7 +109,7 @@ if (has_probes) {
 }
 
 
-# Top 'unknown' sequences per sample from phase 1, to annotate with the biotype class.
+# Top 'unknown' sequences per sample from the count/QC stage, to annotate with the biotype class.
 top_unknown <- NULL
 if (!is.null(opt$top_unknown) && file.exists(opt$top_unknown)) {
   top_unknown <- fread(opt$top_unknown)
@@ -237,14 +237,14 @@ top_seqs_annot <- function(sample, reads, read_class, top_seqs) {
   if (is.null(top_seqs) || length(top_seqs) == 0) return(data.table())
   if (nrow(read_class) == 0) {
     out <- reads[seq %in% top_seqs, .(sample = sample, sequence = seq,
-                                      m6_class = "unmapped", reads = count)]
+                                      biotype_class = "unmapped", reads = count)]
   } else {
     m <- merge(reads[, .(qname, seq, count)], read_class, by = "qname")
     out <- m[seq %in% top_seqs, .(sample = sample, sequence = seq,
-                                  m6_class = class, reads = count)]
+                                  biotype_class = class, reads = count)]
   }
   if (nrow(out) == 0) return(data.table())
-  out[, .(reads = sum(reads)), by = .(sample, sequence, m6_class)]
+  out[, .(reads = sum(reads)), by = .(sample, sequence, biotype_class)]
 }
 
 unassigned_classes <- c("unmapped", "multimap_gt_max", "mapped_unannotated")
@@ -404,7 +404,7 @@ assign_sample <- function(sample, top_seqs = NULL) {
   if (length(unann) > 0) read_class[qname %in% unann, class := "mapped_unannotated"]
 
   # False-positive audit: the class the construct reads would carry if they were
-  # not labelled construct, using the exact M6 assignment above.
+  # not labelled construct, using the exact biotype assignment above.
   fp_audit <- data.table(sample_id = character(), class = character(),
                          n_construct = numeric(), pct_of_construct = numeric())
   if (length(con_q) > 0) {
@@ -530,7 +530,7 @@ comp_by_sample_views <- rbindlist(lapply(view_names, function(v) {
 setnames(comp_by_sample_views, "class", "category")
 
 # ------------------------------------------------------------------------
-# comparison vs phase-1 estimates (per sample)
+# comparison vs mirtop/mirTrace estimates (per sample)
 # ------------------------------------------------------------------------
 # biotype vs mirtop for miRNA, and biotype vs mirTrace for tRNA/rRNA. All percentages use
 # the mirTrace-passed total (the same read universe the biotype counts).
@@ -546,30 +546,30 @@ rnatype_counts <- function(s) {
              mirtrace_rRNA  = if ("rRNA"  %in% names(v)) v[["rRNA"]]  else 0)
 }
 mtr <- rbindlist(lapply(samples, rnatype_counts))
-m6_row <- function(cl) {
+biotype_row <- function(cl) {
   if (cl %in% counts_wide$class) as.numeric(counts_wide[class == cl, ..samples][1]) else rep(0, length(samples))
 }
 cmp <- data.table(sample_id = samples,
-                  m6_total = colSums(as.matrix(counts_wide[, ..samples])),
-                  m6_miRNA = m6_row("miRNA"), m6_tRNA = m6_row("tRNA"), m6_rRNA = m6_row("rRNA"))
+                  biotype_total = colSums(as.matrix(counts_wide[, ..samples])),
+                  biotype_miRNA = biotype_row("miRNA"), biotype_tRNA = biotype_row("tRNA"), biotype_rRNA = biotype_row("rRNA"))
 cmp <- merge(mtr, cmp, by = "sample_id")
 qc_tab <- fread(opt$qc_table)
 cmp <- merge(cmp, qc_tab[, .(sample_id, mirtop_miRNA = mirna_reads_mirtop)],
              by = "sample_id", all.x = TRUE)
 cmp[, `:=`(
-  m6_miRNA_pct      = 100 * m6_miRNA / mirtrace_total,
+  biotype_miRNA_pct = 100 * biotype_miRNA / mirtrace_total,
   mirtop_miRNA_pct  = 100 * mirtop_miRNA / mirtrace_total,
-  m6_tRNA_pct       = 100 * m6_tRNA / mirtrace_total,
+  biotype_tRNA_pct  = 100 * biotype_tRNA / mirtrace_total,
   mirtrace_tRNA_pct = 100 * mirtrace_tRNA / mirtrace_total,
-  m6_rRNA_pct       = 100 * m6_rRNA / mirtrace_total,
+  biotype_rRNA_pct  = 100 * biotype_rRNA / mirtrace_total,
   mirtrace_rRNA_pct = 100 * mirtrace_rRNA / mirtrace_total
 )]
 cmp <- merge(data.table(sample_id = samples, condition = as.character(meta$condition),
                         norm_group = as.character(meta$norm_group)), cmp, by = "sample_id")
-setcolorder(cmp, c("sample_id", "condition", "norm_group", "mirtrace_total", "m6_total",
-                   "m6_miRNA", "mirtop_miRNA", "m6_miRNA_pct", "mirtop_miRNA_pct",
-                   "m6_tRNA", "mirtrace_tRNA", "m6_tRNA_pct", "mirtrace_tRNA_pct",
-                   "m6_rRNA", "mirtrace_rRNA", "m6_rRNA_pct", "mirtrace_rRNA_pct"))
+setcolorder(cmp, c("sample_id", "condition", "norm_group", "mirtrace_total", "biotype_total",
+                   "biotype_miRNA", "mirtop_miRNA", "biotype_miRNA_pct", "mirtop_miRNA_pct",
+                   "biotype_tRNA", "mirtrace_tRNA", "biotype_tRNA_pct", "mirtrace_tRNA_pct",
+                   "biotype_rRNA", "mirtrace_rRNA", "biotype_rRNA_pct", "mirtrace_rRNA_pct"))
 
 # ------------------------------------------------------------------------
 # feature-level DE per de_class
@@ -637,7 +637,7 @@ fwrite(comp_delta, "deliverables/biotype/composition_delta.tsv", sep = "\t", quo
 fwrite(cmp,        "deliverables/biotype/biotype_comparison.tsv", sep = "\t", quote = FALSE, na = "")
 fwrite(rbindlist(all_stats, fill = TRUE), "raw/biotype/alignment_stats.tsv", sep = "\t", quote = FALSE)
 
-# Construct false-positive audit: the M6 class each construct read would have had
+# Construct false-positive audit: the biotype class each construct read would have had
 # without the construct label. `unmapped` is always present and pct_of_construct
 # sums to 100 per sample.
 fp_out <- if (length(all_fp) > 0) rbindlist(all_fp, fill = TRUE) else
@@ -674,7 +674,7 @@ if (length(all_top_un) > 0) {
   fwrite(tu_g, "deliverables/biotype/top_unassigned_sequences_by_group.tsv", sep = "\t", quote = FALSE, na = "")
 }
 
-# Top 'unknown' sequences labelled with the biotype class, keeping the phase-1 rank
+# Top 'unknown' sequences labelled with the biotype class, keeping the count/QC-stage rank
 # and abundance so the report can show that 'unknown' is not necessarily junk.
 if (length(all_top_annot) > 0) {
   top_annot_all <- rbindlist(all_top_annot, fill = TRUE)

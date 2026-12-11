@@ -51,7 +51,7 @@ fmt_date <- function(x) {
 }
 
 # Embed a published figure as base64 so the HTML is self-contained even when
-# the pipeline outdir path is absolute. A phase-1 (required) figure that is
+# the pipeline outdir path is absolute. A required figure that is
 # missing aborts the render; an optional-module figure only leaves a marker.
 img <- function(p, width = "100%", required = FALSE) {
   if (file.exists(p)) {
@@ -204,7 +204,7 @@ cat("\n### mirTrace composition (group mean, counts)\n\n")
 img(ddir("qc", "plots", "composition_stacked_bar_by_group_counts.png"))
 if (has_probes) {
   cat("\n### construct probes\n\n")
-  cat("Reads matching a declared construct probe, by sample (rows grouped by `condition`) and probe. Each cell shows the percentage of mirTrace-passed reads and the read count; the column title adds the total reads per probe. The `total` column is the sample's construct share and is not part of the colour scale.\n\n")
+  cat("Reads matching a declared construct probe, by sample (rows grouped by `condition`) and probe. Each cell shows the percentage of mirTrace-passed reads and the read count; the column title adds the total reads per probe. The `total` column is the sample's construct share and is not part of the colour scale. The per-probe table and the false-positive audit are under **QC tables**.\n\n")
   img(ddir("qc", "plots", "construct_by_probe_heatmap.png"))
   hint <- read_tsv(ddir("qc", "construct_probe_hint.tsv"))
   qc_flags_tab <- read_tsv(ddir("qc", "qc_flags.tsv"))
@@ -215,15 +215,6 @@ if (has_probes) {
       for (i in seq_len(nrow(miss))) {
         cat(sprintf("The dominant sequence in %s does not match any declared probe. Check whether a construct is missing from `probe_sequences`.\n\n", miss$sample_id[i]))
       }
-    }
-  }
-  show_dt(cprobe, "Construct reads by sample, probe and orientation (count and % of mirTrace-passed)", col_filter = TRUE, pct = "pct")
-  if (dir.exists(ddir("biotype"))) {
-    fp <- read_tsv(ddir("qc", "construct_fp_audit.tsv"))
-    if (!is.null(fp) && nrow(fp) > 0) {
-      open_details("Construct false-positive audit (class each construct read would have in the biotype assignment)")
-      show_dt(fp, "Construct reads by the M6 class they would carry without the construct label", pct = "pct_of_construct")
-      close_details()
     }
   }
 }
@@ -244,6 +235,22 @@ if (dir.exists(ddir("biotype"))) {
   open_details("Top unknown sequences with the biotype class")
   show_dt(read_tsv(ddir("biotype", "top_unknown_annotated.tsv")))
   close_details()
+}
+
+if (has_probes) {
+  open_details("Construct reads by sample, probe and orientation")
+  cat("<span style=\"color:grey\">count and % of mirTrace-passed reads</span>\n\n")
+  show_dt(cprobe, NULL, col_filter = TRUE, pct = "pct")
+  close_details()
+  if (dir.exists(ddir("biotype"))) {
+    fp <- read_tsv(ddir("qc", "construct_fp_audit.tsv"))
+    if (!is.null(fp) && nrow(fp) > 0) {
+      open_details("Construct false-positive audit")
+      cat("<span style=\"color:grey\">class each construct read would have in the biotype assignment</span>\n\n")
+      show_dt(fp, NULL, pct = "pct_of_construct")
+      close_details()
+    }
+  }
 }
 
 conf <- read_tsv(ddir("qc", "flag_condition_confounds.tsv"))
@@ -298,7 +305,10 @@ cat("\n# Composition\n\n")
 if (!dir.exists(bio_dir)) {
   cat("_(biotype module not run)_\n\n")
 } else {
-  cat("Composition by RNA class from the biotype module: every read is aligned (bowtie1) and assigned to the highest-priority overlapped annotation (RNAcentral ncRNA + Ensembl genes). The selector combines the denominator (endogenous / all / annotated), the aggregation (per sample / group mean) and the scale (percent / count). Percent views rescale the classes in the selected denominator to 100 %; count views show reads for the same classes, so the bar height is that view's denominator. `mapped_unannotated`, `multimap_gt_max`, `unmapped` and (when set) `construct` are reported explicitly.\n\n")
+  cat("Composition of each sample (and group mean) by RNA class from the biotype module, shown as percent or read counts in stacked bars. Percent views scale the selected read universe to 100 %: `endogenous` (every read except those matching a declared construct; identical to `all` when no construct is configured), `all` (every read) and `annotated` (only reads assigned to an annotated RNA class). Count views show the same classes as read counts, so bar height is that universe's total. `mapped_unannotated`, `multimap_gt_max` and `unmapped` appear in `endogenous` and `all`; `construct` appears in `all` only.\n\n")
+  cat(sprintf("**Annotation.** Unique QC-passed sequences (collapsed reads, weighted by abundance) are aligned end-to-end to %s with bowtie1 (&le; %s mismatches, no indels, `trim3p = %s` nt). Sequences with more than %s alignments are reported as `multimap_gt_max`. An alignment is assigned to an RNA class when it overlaps an interval of that class on the same strand over &ge; %s of the read (bedtools). Intervals come from RNAcentral ncRNA (circRNA and piRNA excluded) plus `protein_coding` and `lncRNA` from Ensembl, deduplicated and merged within each class, so at this overlap an alignment hits at most one interval per class. An alignment overlapping several classes goes to the highest in the cascade %s, and a sequence with N alignments contributes 1/N per alignment. Sequences without alignment, or overlapping no annotated class, are reported as `unmapped` and `mapped_unannotated`. Sequences matching a declared construct are removed from the genome-derived classes and reported as `construct`. The `miRNA` class here is assigned by overlap; miRNA quantification for differential expression uses mirtop (release pinned by path, see the Appendix audit) and is independent of this annotation.\n\n",
+              basename(par_val("genome_fasta")), thr_val("bowtie_mismatches"), thr_val("trim3p"),
+              thr_val("bowtie_max_hits"), thr_val("min_overlap_frac"), par_val("biotype_priority")))
   # Composition tables: percent per sample in the three denominators, plus the
   # small per-contrast delta table in the three denominators.
   open_details("Composition tables")
@@ -544,9 +554,7 @@ cat(sprintf("**Differential expression.** DESeq2 on miRNA counts, one model per 
 cat("**Per-class DE.** Each RNA class runs its own DESeq2 model on that class's own counts (features = merged loci); classes are not pooled into a single model.\n\n")
 
 if (dir.exists(ddir("biotype"))) {
-  cat(sprintf("**Biotype annotation.** Reads are aligned with bowtie1 (%s mismatches, up to %s alignments) and intersected with the annotation (bedtools, same strand, overlap >= %s). The annotation is merged within each class, so a read overlaps at most one interval per class; each read is assigned to the highest-priority class it overlaps, in this order: %s. `mapped_unannotated`, `multimap_gt_max` and `unmapped` are reported separately.\n\n",
-              thr_val("bowtie_mismatches"), thr_val("bowtie_max_hits"), thr_val("min_overlap_frac"),
-              par_val("biotype_priority")))
+  cat("**Biotype annotation.** See the *Composition* section for the full method: end-to-end bowtie1 alignment, same-strand overlap, per-class merged intervals and the priority cascade. `mapped_unannotated`, `multimap_gt_max` and `unmapped` are reported separately.\n\n")
 }
 
 if (dir.exists(ddir("functional"))) {
@@ -560,9 +568,9 @@ if (dir.exists(ddir("isomir"))) {
 close_details()
 
 if (dir.exists(ddir("biotype"))) {
-  open_details("Composition vs phase-1 estimates")
-  cat("Biotype composition (biotype module) next to the phase-1 estimates: miRNA vs mirtop, tRNA/rRNA vs mirTrace. Counts and percent of the mirTrace-passed total.\n\n")
-  show_dt(read_tsv(file.path(ddir("biotype"), "biotype_comparison.tsv")), "Biotype vs phase 1")
+  open_details("Composition vs mirtop/mirTrace")
+  cat("Biotype composition (biotype module) next to the mirtop/mirTrace estimates: miRNA vs mirtop, tRNA/rRNA vs mirTrace. Counts and percent of the mirTrace-passed total.\n\n")
+  show_dt(read_tsv(file.path(ddir("biotype"), "biotype_comparison.tsv")), "Biotype vs mirtop/mirTrace")
   close_details()
 }
 

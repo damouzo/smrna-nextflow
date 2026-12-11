@@ -1,5 +1,5 @@
 /*
- * Phase 1 analysis modules: QC and composition, PCA and DE, summarize DE.
+ * Core analysis modules: QC and composition, PCA and DE, summarize DE.
  */
 
 /*

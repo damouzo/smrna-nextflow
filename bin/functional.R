@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# miRNA target enrichment (phase 3). Validated miRTarBase targets, matched by
+# miRNA target enrichment. Validated miRTarBase targets, matched by
 # mature miRNA name, and GO BP over-representation per contrast and direction.
 # Reads the published de_master tables and writes deliverables/functional/.
 #

@@ -1,5 +1,5 @@
 /*
- * Phase 2 — full biotype composition (biotype_full.R).
+ * Full biotype composition (biotype_full.R).
  * Aligns the mirtrace collapsed FASTA with bowtie, intersects with bedtools and
  * assigns each read to the highest-priority overlapped feature.
  */

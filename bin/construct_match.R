@@ -6,8 +6,8 @@
 # `mismatches` substitutions. Both ends of the read are free, so 5' trimming and
 # 3' T-tails are absorbed without an aligner. Each read is assigned to the probe
 # with the highest score (matched bases = length - mismatches); a tie between two
-# different probes is `ambiguous`. Kept in one file so phase 1 and phase 2 cannot
-# drift apart.
+# different probes is `ambiguous`. Kept in one file so the count and biotype
+# modules cannot drift apart.
 
 norm_seq <- function(x) gsub("U", "T", gsub("[^A-Za-z]", "", toupper(x)))
 revcomp1 <- function(s) paste(rev(strsplit(chartr("ACGT", "TGCA", s), "")[[1]]), collapse = "")
