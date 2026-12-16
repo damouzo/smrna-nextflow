@@ -29,12 +29,15 @@ process BIOTYPE_FULL {
     path construct_match_script
     val  bowtie_index
     val  trim3p
+    val  trna_fasta
+    val  trna_trim3p
     val  bowtie_mismatches
     val  bowtie_max_hits
     val  min_overlap_frac
     val  biotype_priority
     val  de_classes
     val  run_de
+    val  run_proportion_test
     val  min_cpm
     val  min_total_count
     val  alpha
@@ -54,6 +57,7 @@ process BIOTYPE_FULL {
 
     script:
     def bi = (bowtie_index && bowtie_index.toString().size() > 0) ? "--bowtie_index ${bowtie_index}" : ""
+    def tf = (trna_fasta && trna_fasta.toString().trim().size() > 0) ? "--trna_fasta ${trna_fasta}" : ""
     def bc = (batch_col && batch_col.toString().size() > 0) ? "--batch_col ${batch_col}" : ""
     def ps = (probe_sequences != null && probe_sequences.toString().trim().size() > 0) ? "--probe_sequences \"${probe_sequences}\"" : ""
     def pf = (probe_file != null && probe_file.toString().trim().size() > 0) ? "--probe_file ${probe_file}" : ""
@@ -63,6 +67,7 @@ process BIOTYPE_FULL {
         --genome_fasta ${genome_fasta} \\
         --construct_match_script ${construct_match_script} \\
         ${bi} \\
+        ${tf} \\
         --gtf ${gtf} \\
         --ncrna_bed ${ncrna_bed} \\
         --samplesheet ${samplesheet} \\
@@ -70,12 +75,14 @@ process BIOTYPE_FULL {
         --qc_table ${qc_table} \\
         --top_unknown ${top_unknown} \\
         --trim3p ${trim3p} \\
+        --trna_trim3p ${trna_trim3p} \\
         --bowtie_mismatches ${bowtie_mismatches} \\
         --bowtie_max_hits ${bowtie_max_hits} \\
         --min_overlap_frac ${min_overlap_frac} \\
         --biotype_priority "${biotype_priority}" \\
         --de_classes "${de_classes}" \\
         --run_de ${run_de} \\
+        --run_proportion_test ${run_proportion_test} \\
         --min_cpm ${min_cpm} \\
         --min_total_count ${min_total_count} \\
         --alpha ${alpha} \\

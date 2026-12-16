@@ -52,6 +52,8 @@ treated_vs_control,condition,control,treated,groupA
 | `qc_max_dominant_frac` | 0.10 | `DOMINANT_SEQ` annotation flag: top `unknown` sequence fraction of passed reads |
 | `run_biotype`, `run_isomir`, `run_functional` | false | enable optional modules |
 | `biotype_run_de` | true | per-class DE in the biotype module; false = composition only |
+| `biotype_proportion_test` | true | biotype module: per-class proportion test (logit + Welch t, BH), exploratory |
+| `trna_fasta`, `trna_trim3p` | null, 0 | biotype module: mature/spliced tRNA reference for the tRNA pre-pass; keep `trna_trim3p` at 0 so the `CCA` end is not trimmed |
 | `isomir_min_reads` | 500 | isomiR module: min weighted reads per miRNA/sample to profile it |
 | `min_sig_mirnas` | 5 | functional module: min significant miRNAs per direction to run GO enrichment |
 | `probe_sequences`, `probe_file`, `probe_mismatches`, `probe_min_frac` | null, null, 1, 0.8 | construct reads: sequences to look up in the collapsed FASTA; the match needs a stretch of at least `probe_min_frac` of the probe length in either orientation with at most `probe_mismatches` substitutions |
@@ -84,6 +86,12 @@ bowtie-build --threads 8 <(zcat Homo_sapiens.GRCh38.dna_sm.primary_assembly.fa.g
 # Portal: https://awi.cuhk.edu.cn/miRTarBase/downloads/ (the old mirtarbase.cuhk.edu.cn URL is
 # retired; the server rate-limits per IP, so a browser download may be needed).
 wget https://awi.cuhk.edu.cn/miRTarBase/downloads/files/11.0/miRTarBase_MTI.csv
+
+# trna_fasta (run_biotype, optional): a mature/spliced tRNA transcriptome. Without it,
+# reads spanning a tRNA splice junction or carrying processed ends do not map to the
+# genome and tRNA is underestimated. Aligning to this reference first recovers them.
+# Reuse the MINTmap tRNA space (no MINTmap install needed) or GtRNAdb hg38 mature tRNAs
+# (optionally with the 3' CCA added); download from the tool's own site and pin the path.
 ```
 
 ## Upstream note
@@ -109,7 +117,8 @@ results/
 │   │                  de_significant_lfc1.tsv (+ plots/), and
 │   │                  contrast_comparison/ (Venn/UpSet + membership tables)
 │   ├── probes/        optional (read probes): probe_summary.tsv, probe_hits.tsv, top_unknown_by_sample.tsv
-│   ├── biotype/       optional (run_biotype): biotype_*.tsv, composition_*, de/<class>/<contrast>/
+│   ├── biotype/       optional (run_biotype): biotype_*.tsv, composition_*,
+│   │                  composition_proportion_test.tsv, de/<class>/<contrast>/
 │   ├── isomir/        optional (run_isomir): isomir_profile_by_sample.tsv, isomir_counts.tsv,
 │   │                  isomir_summary.tsv, de_isomir/<contrast>/, delta_5p_shift_*.tsv, figures
 │   ├── functional/    optional (run_functional): targets.tsv, functional_summary.tsv,
@@ -125,4 +134,4 @@ results/
     └── pipeline_info/ params.json, execution_report.html, execution_trace.txt
 ```
 
-Each contrast ships `de_master.tsv` (everything tested), `de_significant.tsv` (`padj < alpha`) and `de_significant_lfc1.tsv` (`padj < alpha` and `|log2FC_shrunk| > lfc_flag`). Sensitivity runs (`sens_condition`, `sens_mature`, `sens_no_qc_flagged`) and intermediate objects stay in `raw/`.
+Each contrast ships `de_master.tsv` (everything tested), `de_significant.tsv` (`padj < alpha`) and `de_significant_lfc1.tsv` (`padj < alpha` and `|log2FC_shrunk| > lfc_flag`). Sensitivity runs (`sens_condition`, `sens_mature`, `sens_no_qc_flagged`, `sens_total_norm`) and intermediate objects stay in `raw/`.

@@ -452,6 +452,16 @@ dir.create("raw/qc",              recursive = TRUE, showWarnings = FALSE)
 
 fwrite(qc, "deliverables/qc/qc_table.tsv", sep = "\t", quote = FALSE, na = "")
 fwrite(funnel, "raw/qc/read_funnel_base.tsv", sep = "\t", quote = FALSE, na = "")
+
+# Endogenous small RNA total per sample (mirTrace-passed reads minus the declared
+# construct). deseq2_group.R uses it as an external size factor for the
+# sens_total_norm sensitivity: normalising the miRNA counts on the whole
+# endogenous small RNA pool instead of on the miRNA composition alone.
+smallrna_totals <- data.table(
+  sample_id      = samples,
+  total_smallrna = pmax(as.numeric(reads_mirtrace_passed) - construct_reads_v, 0)
+)
+fwrite(smallrna_totals, "deliverables/qc/smallrna_totals.tsv", sep = "\t", quote = FALSE, na = "")
 fwrite(top_unknown, "deliverables/qc/top_unknown_sequences.tsv", sep = "\t", quote = FALSE, na = "")
 fwrite(construct_by_probe, "deliverables/qc/construct_by_probe.tsv", sep = "\t", quote = FALSE, na = "")
 fwrite(construct_hint, "deliverables/qc/construct_probe_hint.tsv", sep = "\t", quote = FALSE, na = "")

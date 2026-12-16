@@ -17,6 +17,8 @@ option_list <- list(
   make_option("--samplesheet", type = "character", help = "samplesheet_validated.csv [required]"),
   make_option("--contrasts", type = "character", help = "contrasts_validated.csv [required]"),
   make_option("--qc_flagged", type = "character", help = "qc_flagged_samples.txt [required]"),
+  make_option("--smallrna_totals", type = "character", default = NULL,
+              help = "smallrna_totals.tsv (endogenous small RNA total per sample) [optional]"),
   make_option("--group", type = "character", help = "norm_group value, or 'all' [required]"),
   make_option("--count_source", type = "character", help = "mirtop or mature [required]"),
   make_option("--min_cpm", type = "double", help = "min CPM [required]"),
@@ -71,6 +73,18 @@ counts_mirtop <- read_counts(opt$counts_mirtop)
 counts_mature <- read_counts(opt$counts_mature)
 main_counts   <- if (identical(opt$count_source, "mature")) counts_mature else counts_mirtop
 
+# Endogenous small RNA total per sample, used as an external size factor by the
+# sens_total_norm sensitivity. NULL when the file is absent, so the run is skipped.
+smallrna_total <- NULL
+if (!is.null(opt$smallrna_totals) && nzchar(opt$smallrna_totals) && file.exists(opt$smallrna_totals)) {
+  srt <- fread(opt$smallrna_totals)
+  if (all(c("sample_id", "total_smallrna") %in% names(srt))) {
+    smallrna_total <- stats::setNames(as.numeric(srt$total_smallrna), as.character(srt$sample_id))
+  } else {
+    warning("smallrna_totals is missing sample_id/total_smallrna; sens_total_norm skipped.", call. = FALSE)
+  }
+}
+
 grp_samples <- if (identical(group, "all")) as.character(meta$sample_id) else
   as.character(meta$sample_id[meta$norm_group == group])
 if (length(grp_samples) == 0) stop(sprintf("norm_group '%s' has no samples.", group), call. = FALSE)
@@ -115,7 +129,7 @@ message(sprintf("group '%s': main design %s", group, main_design))
 # (ratio/poscounts, parametric/local/mean) plus the filter counts, so the fit
 # summary can record what happened per group and run.
 # ------------------------------------------------------------------------
-build_dds <- function(counts, sel, design_str) {
+build_dds <- function(counts, sel, design_str, ext_sf = NULL) {
   sel <- sel[sel %in% colnames(counts)]
   col <- data.frame(row.names = sel,
                     condition = factor(as.character(meta$condition[meta_idx[sel]])))
@@ -130,12 +144,25 @@ build_dds <- function(counts, sel, design_str) {
   keep <- !fail_cpm & !fail_tot
   sf_method <- "ratio"
   dds <- DESeqDataSetFromMatrix(mat[keep, , drop = FALSE], col, design = as.formula(design_str))
-  dds <- tryCatch(estimateSizeFactors(dds, type = "ratio"),
-                  error = function(e) {
-                    message("size factors: ratio failed, using poscounts")
-                    sf_method <<- "poscounts"
-                    estimateSizeFactors(dds, type = "poscounts")
-                  })
+  if (!is.null(ext_sf)) {
+    # External size factors (e.g. the endogenous small RNA total). Centred to a
+    # geometric mean of 1 so the normalised counts stay on the usual scale; only
+    # the ratios between samples matter for the fold changes.
+    sf <- ext_sf[sel]
+    if (anyNA(sf) || any(!is.finite(sf)) || any(sf <= 0)) {
+      stop(sprintf("sens_total_norm: total small RNA is missing or non-positive for group '%s'.", group), call. = FALSE)
+    }
+    sf <- sf / exp(mean(log(sf)))
+    sizeFactors(dds) <- sf
+    sf_method <- "external_smallrna"
+  } else {
+    dds <- tryCatch(estimateSizeFactors(dds, type = "ratio"),
+                    error = function(e) {
+                      message("size factors: ratio failed, using poscounts")
+                      sf_method <<- "poscounts"
+                      estimateSizeFactors(dds, type = "poscounts")
+                    })
+  }
   list(dds = dds, sf_method = sf_method,
        n_genes_in = nrow(mat), n_fail_cpm = sum(fail_cpm),
        n_fail_min_total = sum(fail_tot), n_fail_any = sum(!keep),
@@ -375,6 +402,15 @@ if (!identical(group, "all")) {
   if (batch_usable) {
     runs$sens_condition <- list(counts = main_counts, samples = grp_samples, design = "~ condition")
   }
+  if (!is.null(smallrna_total) && all(grp_samples %in% names(smallrna_total))) {
+    srt_v <- smallrna_total[grp_samples]
+    if (all(is.finite(srt_v)) && all(srt_v > 0)) {
+      runs$sens_total_norm <- list(counts = main_counts, samples = grp_samples,
+                                   design = main_design, ext_sf = smallrna_total)
+    } else {
+      warning(sprintf("sens_total_norm skipped: total small RNA is missing or non-positive for some sample in group '%s'.", group), call. = FALSE)
+    }
+  }
 }
 
 fit_rows <- list()
@@ -382,7 +418,7 @@ add_fit <- function(x) fit_rows[[length(fit_rows) + 1]] <<- x
 
 for (run_name in names(runs)) {
   r  <- runs[[run_name]]
-  bi <- build_dds(r$counts, r$samples, r$design)
+  bi <- build_dds(r$counts, r$samples, r$design, r$ext_sf)
   dds <- bi$dds
 
   if (identical(run_name, "main")) {
@@ -453,13 +489,14 @@ for (run_name in names(runs)) {
 
 # Runs omitted entirely for this group: record a row (per contrast) with the
 # reason, so a missing sensitivity is visible rather than absent.
-expected_runs <- c("main", "sens_mature", "sens_no_qc_flagged", "sens_condition")
+expected_runs <- c("main", "sens_mature", "sens_no_qc_flagged", "sens_condition", "sens_total_norm")
 if (identical(group, "all")) expected_runs <- "main"
 for (rn in setdiff(expected_runs, names(runs))) {
   reason <- switch(rn,
     sens_mature          = "skipped: count_source is mature",
     sens_no_qc_flagged   = "skipped: no QC-flagged samples in group",
     sens_condition       = "skipped: batch not estimable (~ condition)",
+    sens_total_norm      = "skipped: small RNA totals not provided",
     "skipped")
   if (nrow(grp_con) > 0) {
     for (i in seq_len(nrow(grp_con))) {

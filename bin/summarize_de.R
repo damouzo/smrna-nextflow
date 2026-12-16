@@ -12,7 +12,7 @@ option_list <- list(
   make_option("--outdir", type = "character", help = "pipeline outdir [required]"),
   make_option("--alpha", type = "double", help = "FDR threshold [required]"),
   make_option("--expected_runs", type = "character",
-              default = "main,sens_condition,sens_mature,sens_no_qc_flagged",
+              default = "main,sens_condition,sens_mature,sens_no_qc_flagged,sens_total_norm",
               help = "comma-separated sensitivity run names; any other raw/deseq2/sens_* is an error")
 )
 opt <- parse_args(OptionParser(option_list = option_list,

@@ -91,7 +91,7 @@ process DESEQ2_GROUP {
     params.nfcore_dir
 
     input:
-    tuple val(group), path(samplesheet), path(contrasts), path(counts_mirtop), path(counts_mature), path(qc_flagged), path(deseq_script)
+    tuple val(group), path(samplesheet), path(contrasts), path(counts_mirtop), path(counts_mature), path(qc_flagged), path(smallrna_totals), path(deseq_script)
     val  count_source
     val  min_cpm
     val  min_total_count
@@ -116,6 +116,7 @@ process DESEQ2_GROUP {
         --samplesheet ${samplesheet} \\
         --contrasts ${contrasts} \\
         --qc_flagged ${qc_flagged} \\
+        --smallrna_totals ${smallrna_totals} \\
         --group ${group} \\
         --count_source ${count_source} \\
         --min_cpm ${min_cpm} \\

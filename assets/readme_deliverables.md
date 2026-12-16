@@ -20,7 +20,9 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
   column per sample in `samplesheet.csv` order.
 - `qc/` — `qc_table.tsv` (all metrics), `qc_flags.tsv` / `qc_flagged_samples.txt`
   (QC flags; `qc_flags.tsv` also lists annotation flags), `read_funnel.tsv` (per-sample read funnel
-  with coherence asserts), `top_unknown_sequences.tsv` (5 most abundant
+  with coherence asserts), `smallrna_totals.tsv` (endogenous small RNA total per
+  sample: mirTrace-passed reads minus construct; the denominator of the
+  `sens_total_norm` sensitivity), `top_unknown_sequences.tsv` (5 most abundant
   `unknown` sequences per sample), `flag_condition_confounds.tsv` (where a QC flag
   is confounded with a condition level), `construct_by_probe.tsv` (construct reads
   per sample, probe and orientation), `construct_probe_hint.tsv` (dominant
@@ -44,6 +46,9 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
   `mapped_unannotated`, `multimap_gt_max` and `unmapped`; the complete class set,
   including `construct`, is in `composition_by_sample_3views.tsv`),
   `composition_delta.tsv` (per-contrast percentage-point change),
+  `composition_proportion_test.tsv` (exploratory: per class and contrast, whether
+  the class share of the endogenous composition changes; logit + Welch t, `p_adj`
+  BH-adjusted across classes),
   `biotype_comparison.tsv` (biotype vs mirtop/mirTrace estimates: miRNA vs mirtop, tRNA/rRNA
   vs mirTrace), `biotype_counts.tsv` (class x sample read counts),
   `top_unknown_annotated.tsv` (the top `unknown` sequences labelled with
@@ -161,6 +166,15 @@ overlaps. `mapped_unannotated` (aligned but outside the annotated classes) and
 mean_comparison, delta_pp` — mean class percentage per level and their difference
 (percentage points, comparison minus reference). `composition_delta_3views.tsv`
 repeats the same columns for the endogenous, all and annotated views.
+
+`biotype/composition_proportion_test.tsv` (exploratory): `contrast_id, view,
+category, n_reference, n_comparison, mean_reference, mean_comparison, delta_pp,
+logit_reference, logit_comparison, t_stat, p_value, p_adj` — per class and
+contrast, whether the class share of the endogenous composition differs between
+conditions. The share is tested on the logit scale (class vs the rest of the
+pool) with a Welch t-test; `p_adj` is Benjamini-Hochberg across classes within a
+contrast. The composition is relative and the replicate number is small, so read
+it as indicative and together with `composition_delta.tsv`.
 
 `biotype/biotype_comparison.tsv`: per sample, biotype counts/percent vs the mirtop/mirTrace
 estimates — `biotype_miRNA` vs `mirtop_miRNA`, `biotype_tRNA` vs `mirtrace_tRNA`,

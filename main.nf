@@ -49,8 +49,10 @@ workflow {
         groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(params))
 
     def pkeys = params.keySet().findAll { k -> params[k] != null }.toList().sort()
+    // Values are flattened to a single line: a multiline value (e.g. probe_sequences)
+    // would otherwise break the TSV and truncate the report's parameter table.
     new File(run_info_dir, "params_used.tsv").text =
-        "parameter\tvalue\n" + pkeys.collect { k -> "${k}\t${params[k]}" }.join("\n") + "\n"
+        "parameter\tvalue\n" + pkeys.collect { k -> "${k}\t${params[k].toString().replaceAll('\\r?\\n', ' ')}" }.join("\n") + "\n"
 
     def thr_keys = ['count_source', 'isomir_exclude_variants', 'isomir_max_shift_5p',
                     'isomir_max_shift_3p', 'isomir_min_len', 'qc_min_mirna_frac',
@@ -62,10 +64,10 @@ workflow {
                     'trim3p', 'bowtie_mismatches',
                     'bowtie_max_hits', 'min_overlap_frac', 'probe_mismatches',
                     'probe_min_frac', 'probe_min_len', 'probe_top_unknown_n', 'probe_top_hits_n',
-                    'de_classes', 'biotype_run_de']
+                    'de_classes', 'biotype_run_de', 'biotype_proportion_test', 'trna_trim3p']
     new File(run_info_dir, "thresholds_used.tsv").text =
         "parameter\tvalue\n" + thr_keys.findAll { k -> params[k] != null }
-            .collect { k -> "${k}\t${params[k]}" }.join("\n") + "\n"
+            .collect { k -> "${k}\t${params[k].toString().replaceAll('\\r?\\n', ' ')}" }.join("\n") + "\n"
 
     // Ship the output-tree READMEs with the results.
     new File("${params.outdir}/deliverables").mkdirs()
@@ -159,10 +161,11 @@ workflow {
         .combine(BUILD_COUNTS.out.counts_mirtop)
         .combine(BUILD_COUNTS.out.counts_mature)
         .combine(QC_COMPOSITION.out.qc_flagged_samples)
+        .combine(BUILD_COUNTS.out.smallrna_totals)
 
     ch_deseq_input = ch_groups
         .combine(ch_deseq_files)
-        .map { g, meta, con, cm, cmat, qc_flagged -> tuple(g, meta, con, cm, cmat, qc_flagged, file("${projectDir}/bin/deseq2_group.R")) }
+        .map { g, meta, con, cm, cmat, qc_flagged, srt -> tuple(g, meta, con, cm, cmat, qc_flagged, srt, file("${projectDir}/bin/deseq2_group.R")) }
 
     DESEQ2_GROUP(
         ch_deseq_input,
@@ -180,7 +183,7 @@ workflow {
     // ---- Summarize DE (bin/summarize_de.R) --------------------------------
     // The expected sensitivity names are passed in; summarize_de.R fails on any
     // other raw/deseq2/sens_* directory instead of silently summarising stale runs.
-    def de_expected_runs = 'main,sens_condition,sens_mature,sens_no_qc_flagged'
+    def de_expected_runs = 'main,sens_condition,sens_mature,sens_no_qc_flagged,sens_total_norm'
     SUMMARIZE_DE(
         file("${projectDir}/bin/summarize_de.R"),
         DESEQ2_GROUP.out.done.collect(),
@@ -214,12 +217,15 @@ workflow {
             file("${projectDir}/bin/construct_match.R"),
             params.bowtie_index ?: '',
             params.trim3p,
+            params.trna_fasta ?: '',
+            params.trna_trim3p,
             params.bowtie_mismatches,
             params.bowtie_max_hits,
             params.min_overlap_frac,
             params.biotype_priority,
             params.de_classes,
             params.biotype_run_de,
+            params.biotype_proportion_test,
             params.min_cpm,
             params.min_total_count,
             params.alpha,

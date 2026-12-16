@@ -33,8 +33,10 @@ rdir <- function(...) file.path(outdir, "run_info", ...)
 read_tsv <- function(p) if (file.exists(p)) fread(p) else NULL
 
 # Threshold/parameter lookups so the methods text shows values, not names.
-thr_tab <- read_tsv(rdir("thresholds_used.tsv"))
-par_tab <- read_tsv(rdir("params_used.tsv"))
+# fill = TRUE: a stray multiline value must not truncate the table (it would
+# hide every parameter that sorts after it, e.g. trna_fasta).
+thr_tab <- if (file.exists(rdir("thresholds_used.tsv"))) fread(rdir("thresholds_used.tsv"), fill = TRUE) else NULL
+par_tab <- if (file.exists(rdir("params_used.tsv"))) fread(rdir("params_used.tsv"), fill = TRUE) else NULL
 thr_val <- function(k, default = "NA") {
   if (is.null(thr_tab) || !k %in% thr_tab$parameter) return(default)
   as.character(thr_tab$value[thr_tab$parameter == k][1])
@@ -309,6 +311,11 @@ if (!dir.exists(bio_dir)) {
   cat(sprintf("**Annotation.** Unique QC-passed sequences (collapsed reads, weighted by abundance) are aligned end-to-end to %s with bowtie1 (&le; %s mismatches, no indels, `trim3p = %s` nt). Sequences with more than %s alignments are reported as `multimap_gt_max`. An alignment is assigned to an RNA class when it overlaps an interval of that class on the same strand over &ge; %s of the read (bedtools). Intervals come from RNAcentral ncRNA (circRNA and piRNA excluded) plus `protein_coding` and `lncRNA` from Ensembl, deduplicated and merged within each class, so at this overlap an alignment hits at most one interval per class. An alignment overlapping several classes goes to the highest in the cascade %s, and a sequence with N alignments contributes 1/N per alignment. Sequences without alignment, or overlapping no annotated class, are reported as `unmapped` and `mapped_unannotated`. Sequences matching a declared construct are removed from the genome-derived classes and reported as `construct`. The `miRNA` class here is assigned by overlap; miRNA quantification for differential expression uses mirtop (release pinned by path, see the Appendix audit) and is independent of this annotation.\n\n",
               basename(par_val("genome_fasta")), thr_val("bowtie_mismatches"), thr_val("trim3p"),
               thr_val("bowtie_max_hits"), thr_val("min_overlap_frac"), par_val("biotype_priority")))
+  trna_fa <- par_val("trna_fasta", "")
+  if (nzchar(trna_fa) && trna_fa != "NA") {
+    cat(sprintf("**tRNA pre-pass.** Reads are first aligned to the tRNA transcriptome `%s` (bowtie1, `trim3p = %s`); reads that align there are counted as `tRNA` and removed from the genome pass, so reads spanning a tRNA splice junction or carrying processed ends (which do not map contiguously on the genome) are not lost to `unmapped`.\n\n",
+                basename(trna_fa), thr_val("trna_trim3p")))
+  }
   # Composition tables: percent per sample in the three denominators, plus the
   # small per-contrast delta table in the three denominators.
   open_details("Composition tables")
@@ -334,6 +341,13 @@ if (!dir.exists(bio_dir)) {
   cat("\n## Composition delta\n\n")
   cat("Change in composition. Difference in the mean proportion of each RNA class between the comparison group and the reference group (comparison vs reference, in percentage points), using the endogenous view. A positive bar means the class makes up a larger share of the comparison group. Because mean proportions sum to 100 %, the bars add up to zero: a gain in one class is balanced by losses in others. Differences for the other two denominators are in the Composition tables.\n\n")
   img(file.path(bio_dir, "composition_delta_waterfall.png"))
+
+  pt <- read_tsv(file.path(bio_dir, "composition_proportion_test.tsv"))
+  if (!is.null(pt) && nrow(pt) > 0) {
+    cat("\n## Composition proportion test\n\n")
+    cat("**Exploratory.** Per class and contrast, whether the share of the class in the endogenous composition differs between conditions. The fraction is tested on the logit scale (class vs the rest of the pool) with a Welch t-test; `p_adj` is BH-adjusted across classes within a contrast. The composition is relative and the replicate number is small, so read this as indicative and together with the delta table above.\n\n")
+    show_dt(pt, "Composition proportion test (endogenous view)", search = TRUE)
+  }
 
   cat("\n## Top unassigned sequences\n\n")
   cat("Top 5 sequences that the biotype module could not assign to a known class: `unmapped` (no alignment), `multimap_gt_max` (more alignments than allowed) and `mapped_unannotated` (aligned but outside the annotated classes). `pct_of_passed` is the share of reads passed to mirTrace. The first three tables are per sample, the last three are the group mean.\n\n")
@@ -540,8 +554,8 @@ cat("\n# Appendix\n\n")
 
 open_details("Methods and thresholds")
 show_dt(read_tsv(rdir("deseq2_fit_summary.tsv")), "DESeq2 fit summary (per group, run and contrast)")
-show_dt(read_tsv(rdir("params_used.tsv")), "Parameters used")
-show_dt(read_tsv(rdir("thresholds_used.tsv")), "Thresholds used")
+show_dt(par_tab, "Parameters used")
+show_dt(thr_tab, "Thresholds used")
 show_dt(read_tsv(rdir("software_versions.tsv")), "Software versions")
 
 cat(sprintf("\n**Counting.** miRNA counts come from `%s`. Reads assigned to more than one miRNA are split 1/k across them. IsomiRs are filtered before DE: 5' shift up to %s nt, 3' shift up to %s nt, minimum length %s nt, and the variants `%s` are excluded.\n\n",
@@ -673,8 +687,8 @@ if (!is.null(conc)) {
 
 ```{r, eval = identical(scope, "contrast"), echo=FALSE, results='asis'}
 cat("\n# Methods and thresholds\n\n")
-show_dt(read_tsv(rdir("params_used.tsv")), "Parameters used")
-show_dt(read_tsv(rdir("thresholds_used.tsv")), "Thresholds used")
+show_dt(par_tab, "Parameters used")
+show_dt(thr_tab, "Thresholds used")
 ```
 
 ```{r, echo=FALSE, results='asis'}

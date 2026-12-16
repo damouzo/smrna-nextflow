@@ -92,6 +92,7 @@ process BUILD_COUNTS {
     output:
     path 'deliverables/counts/counts_mirtop.tsv', emit: counts_mirtop
     path 'deliverables/qc/qc_table.tsv',          emit: qc_table
+    path 'deliverables/qc/smallrna_totals.tsv',   emit: smallrna_totals
     path 'deliverables/qc/top_unknown_sequences.tsv', emit: top_unknown
     path 'deliverables/qc/construct_by_probe.tsv',    emit: construct_by_probe
     path 'deliverables/qc/construct_probe_hint.tsv',  emit: construct_probe_hint
