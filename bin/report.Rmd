@@ -313,8 +313,8 @@ if (!dir.exists(bio_dir)) {
               thr_val("bowtie_max_hits"), thr_val("min_overlap_frac"), par_val("biotype_priority")))
   trna_fa <- par_val("trna_fasta", "")
   if (nzchar(trna_fa) && trna_fa != "NA") {
-    cat(sprintf("**tRNA pre-pass.** Reads are first aligned to the tRNA transcriptome `%s` (bowtie1, `trim3p = %s`); reads that align there are counted as `tRNA` and removed from the genome pass, so reads spanning a tRNA splice junction or carrying processed ends (which do not map contiguously on the genome) are not lost to `unmapped`.\n\n",
-                basename(trna_fa), thr_val("trna_trim3p")))
+    cat(sprintf("**tRNA pre-pass.** Reads are first aligned to the tRNA transcriptome `%s` with `bowtie --norc -a` (same-strand only, all copies reported and split 1/k) and `trim3p = %s`; reads that align there are counted as `tRNA` and removed from the genome pass, so reads spanning a tRNA splice junction, carrying processed ends or including the 3' CCA (which do not map contiguously on the genome) are not lost to `unmapped`. The 3' CCA is appended to the reference when `trna_add_cca = %s`. tRNA features from this pass are named `gtRNAdb|...`, distinct from the RNAcentral ids of the genome pass, so the per-class tRNA table can mix both nomenclatures.\n\n",
+                basename(trna_fa), thr_val("trna_trim3p"), thr_val("trna_add_cca")))
   }
   # Composition tables: percent per sample in the three denominators, plus the
   # small per-contrast delta table in the three denominators.
@@ -345,7 +345,7 @@ if (!dir.exists(bio_dir)) {
   pt <- read_tsv(file.path(bio_dir, "composition_proportion_test.tsv"))
   if (!is.null(pt) && nrow(pt) > 0) {
     cat("\n## Composition proportion test\n\n")
-    cat("**Exploratory.** Per class and contrast, whether the share of the class in the endogenous composition differs between conditions. The fraction is tested on the logit scale (class vs the rest of the pool) with a Welch t-test; `p_adj` is BH-adjusted across classes within a contrast. The composition is relative and the replicate number is small, so read this as indicative and together with the delta table above.\n\n")
+    cat("**Exploratory.** Per class and contrast, whether the share of the class in the endogenous composition differs between conditions. The fraction is tested on the logit scale (class vs the rest of the pool): `logit ~ batch + condition` when the contrast carries a block, otherwise a Welch t-test (`test` column records which was used). `p_adj` is BH-adjusted across classes within a contrast. `mean_reads_*` and `mean_total_*` are the absolute class reads and the endogenous total, so a delta can be read against depth. The composition is relative and the replicate number is small, so read this as indicative and together with the delta table above.\n\n")
     show_dt(pt, "Composition proportion test (endogenous view)", search = TRUE)
   }
 

@@ -64,7 +64,7 @@ workflow {
                     'trim3p', 'bowtie_mismatches',
                     'bowtie_max_hits', 'min_overlap_frac', 'probe_mismatches',
                     'probe_min_frac', 'probe_min_len', 'probe_top_unknown_n', 'probe_top_hits_n',
-                    'de_classes', 'biotype_run_de', 'biotype_proportion_test', 'trna_trim3p']
+                    'de_classes', 'biotype_run_de', 'biotype_proportion_test', 'trna_trim3p', 'trna_add_cca', 'mirna_prepass']
     new File(run_info_dir, "thresholds_used.tsv").text =
         "parameter\tvalue\n" + thr_keys.findAll { k -> params[k] != null }
             .collect { k -> "${k}\t${params[k].toString().replaceAll('\\r?\\n', ' ')}" }.join("\n") + "\n"
@@ -219,6 +219,8 @@ workflow {
             params.trim3p,
             params.trna_fasta ?: '',
             params.trna_trim3p,
+            params.trna_add_cca,
+            params.mirna_prepass,
             params.bowtie_mismatches,
             params.bowtie_max_hits,
             params.min_overlap_frac,

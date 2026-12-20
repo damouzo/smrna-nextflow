@@ -52,8 +52,9 @@ treated_vs_control,condition,control,treated,groupA
 | `qc_max_dominant_frac` | 0.10 | `DOMINANT_SEQ` annotation flag: top `unknown` sequence fraction of passed reads |
 | `run_biotype`, `run_isomir`, `run_functional` | false | enable optional modules |
 | `biotype_run_de` | true | per-class DE in the biotype module; false = composition only |
-| `biotype_proportion_test` | true | biotype module: per-class proportion test (logit + Welch t, BH), exploratory |
-| `trna_fasta`, `trna_trim3p` | null, 0 | biotype module: mature/spliced tRNA reference for the tRNA pre-pass; keep `trna_trim3p` at 0 so the `CCA` end is not trimmed |
+| `biotype_proportion_test` | true | biotype module: per-class proportion test (logit; batch-blocked `lm` when available, else Welch t; BH), exploratory |
+| `trna_fasta`, `trna_trim3p`, `trna_add_cca` | null, 0, true | biotype module: mature/spliced tRNA reference for the tRNA pre-pass; `trna_add_cca` appends the 3' `CCA` to each reference sequence, `trna_trim3p` stays at 0 so the `CCA` end is not trimmed |
+| `mirna_prepass` | false | biotype module: reads mirtop calls miRNA become class `miRNA` (the same universe as the DE) and leave the genome pass; the RNAcentral miRNA loci become `putative_miRNA` (runs before the tRNA pre-pass; needs the mirtop table under `nfcore_dir`) |
 | `isomir_min_reads` | 500 | isomiR module: min weighted reads per miRNA/sample to profile it |
 | `min_sig_mirnas` | 5 | functional module: min significant miRNAs per direction to run GO enrichment |
 | `probe_sequences`, `probe_file`, `probe_mismatches`, `probe_min_frac` | null, null, 1, 0.8 | construct reads: sequences to look up in the collapsed FASTA; the match needs a stretch of at least `probe_min_frac` of the probe length in either orientation with at most `probe_mismatches` substitutions |
@@ -87,16 +88,28 @@ bowtie-build --threads 8 <(zcat Homo_sapiens.GRCh38.dna_sm.primary_assembly.fa.g
 # retired; the server rate-limits per IP, so a browser download may be needed).
 wget https://awi.cuhk.edu.cn/miRTarBase/downloads/files/11.0/miRTarBase_MTI.csv
 
-# trna_fasta (run_biotype, optional): a mature/spliced tRNA transcriptome. Without it,
-# reads spanning a tRNA splice junction or carrying processed ends do not map to the
-# genome and tRNA is underestimated. Aligning to this reference first recovers them.
-# Reuse the MINTmap tRNA space (no MINTmap install needed) or GtRNAdb hg38 mature tRNAs
-# (optionally with the 3' CCA added); download from the tool's own site and pin the path.
+# trna_fasta (run_biotype, optional): a mature/spliced tRNA transcriptome (GtRNAdb hg38
+# mature tRNAs). Without it, reads spanning a tRNA splice junction, carrying processed
+# ends or including the 3' CCA do not map to the genome and tRNA is underestimated.
+# Aligning to this reference first recovers them; trna_add_cca (default true) appends the
+# 3' CCA to every reference sequence, so no hand-edited FASTA is needed. Pin the path.
+# Do not use the MINTmap tRNAspace as a "deduplicated" reference: it is not (one entry
+# per genomic locus, with duplicate sequences).
 ```
 
 ## Upstream note
 
 Set `three_prime_adapter` in the nf-core run to the adapter of your kit. A wrong adapter leaves one adapter base on most reads and distorts isomiR and canonical counts; the pipeline warns about it. Pass `mature`, `hairpin` and `mirna_gtf` from the same miRBase release, pinned by path (e.g. `.../mirbase/v23.1/`), never by a `CURRENT` URL. To use a newer release, download it into a new `mirbase/vX.Y/` folder and change the three paths; results will differ because miRNA names and sequences change between releases.
+
+## Biotype composition and the miRNA class
+
+The biotype module assigns every collapsed read to one class (`miRNA`, `tRNA`, `rRNA`, `snoRNA`, `snRNA`, `scaRNA`, `Y_RNA`, `vault_RNA`, `lncRNA`, `protein_coding`, plus `construct`, `mapped_unannotated`, `multimap_gt_max` and `unmapped`). The classes sum to the input total per sample.
+
+With `mirna_prepass` (recommended), the `miRNA` class is the read set that **mirtop assigns to a miRNA** — by sequence, counted with the collapsed-FASTA integer counts — i.e. the same universe the DE uses; the RNAcentral miRNA loci mirtop does not claim become `putative_miRNA`. Without it, the class is RNAcentral's miRNA annotation directly. `putative_miRNA` ranks **below** the specific ncRNA classes, so a read over both a doubtful miRNA entry and a better-supported one (e.g. an Rfam Y RNA) is counted in the latter.
+
+`putative_miRNA` is a catch-all: *RNAcentral labels it miRNA but mirtop/miRBase does not*. It is mostly reads over loci whose only miRNA evidence is a non-miRBase source — e.g. `URS0000CBDC77` (21 nt, 21 genomic copies, sources ENA/GeneCards), a fragment of the Y RNA pseudogene `RNY4P25` (~2.8 M reads in one NB4 sh2 sample). Because the `miRNA` class follows mirtop, its definition depends on the miRBase release used upstream; the composition counts every mirtop-assigned read, while the DE matrix also filters isomiRs, so the two differ by ~1–2 % by construction.
+
+Per-locus counts are published as `biotype_mirna_counts.tsv`, or `biotype_putative_mirna_counts.tsv` with the pre-pass (and the matching `*_multimap.tsv`).
 
 ## Outputs
 

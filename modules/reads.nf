@@ -31,6 +31,8 @@ process BIOTYPE_FULL {
     val  trim3p
     val  trna_fasta
     val  trna_trim3p
+    val  trna_add_cca
+    val  mirna_prepass
     val  bowtie_mismatches
     val  bowtie_max_hits
     val  min_overlap_frac
@@ -76,6 +78,8 @@ process BIOTYPE_FULL {
         --top_unknown ${top_unknown} \\
         --trim3p ${trim3p} \\
         --trna_trim3p ${trna_trim3p} \\
+        --trna_add_cca ${trna_add_cca} \\
+        --mirna_prepass ${mirna_prepass} \\
         --bowtie_mismatches ${bowtie_mismatches} \\
         --bowtie_max_hits ${bowtie_max_hits} \\
         --min_overlap_frac ${min_overlap_frac} \\

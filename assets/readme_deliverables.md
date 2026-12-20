@@ -47,14 +47,22 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
   including `construct`, is in `composition_by_sample_3views.tsv`),
   `composition_delta.tsv` (per-contrast percentage-point change),
   `composition_proportion_test.tsv` (exploratory: per class and contrast, whether
-  the class share of the endogenous composition changes; logit + Welch t, `p_adj`
-  BH-adjusted across classes),
+  the class share of the endogenous composition changes; logit, batch-blocked
+  `lm(logit ~ batch + condition)` when the contrast carries a block, otherwise a
+  Welch t-test; `p_adj` BH-adjusted across classes, with the absolute class reads
+  and the endogenous total alongside),
   `biotype_comparison.tsv` (biotype vs mirtop/mirTrace estimates: miRNA vs mirtop, tRNA/rRNA
-  vs mirTrace), `biotype_counts.tsv` (class x sample read counts),
+  vs mirTrace), `biotype_mirna_counts.tsv` / `biotype_putative_mirna_counts.tsv` (counts per
+  RNAcentral miRNA locus from the genome pass, no DE; the name follows the class) and the
+  matching `*_multimap.tsv` (that class split into single- vs multi-alignment reads),
+  `biotype_counts.tsv` (class x sample read counts),
   `top_unknown_annotated.tsv` (the top `unknown` sequences labelled with
   their biotype class), `composition_stacked_bar_by_{sample,group}_{pct,counts}_{endogenous,all,annotated}.{pdf,png}` and, when
   `biotype_run_de` is on, `de/<class>/<contrast_id>/{de_master,de_significant}.tsv`
-  (feature-level DE, with merged-locus `chr/start/end/strand` columns).
+  (feature-level DE, with merged-locus `chr/start/end/strand` columns). With
+  `mirna_prepass`, the `miRNA` class is the mirtop read universe (coherent with
+  the DE) and the RNAcentral miRNA loci mirtop does not claim appear as
+  `putative_miRNA`.
 - `probes/` — optional (read probes): `probe_summary.tsv` (reads derived from given
   probe sequences), `probe_hits.tsv` and `top_unknown_by_sample.tsv`.
 - `isomir/` — optional (`run_isomir`): `isomir_profile_by_sample.tsv` (fraction
@@ -169,17 +177,36 @@ repeats the same columns for the endogenous, all and annotated views.
 
 `biotype/composition_proportion_test.tsv` (exploratory): `contrast_id, view,
 category, n_reference, n_comparison, mean_reference, mean_comparison, delta_pp,
-logit_reference, logit_comparison, t_stat, p_value, p_adj` — per class and
-contrast, whether the class share of the endogenous composition differs between
-conditions. The share is tested on the logit scale (class vs the rest of the
-pool) with a Welch t-test; `p_adj` is Benjamini-Hochberg across classes within a
-contrast. The composition is relative and the replicate number is small, so read
-it as indicative and together with `composition_delta.tsv`.
+mean_reads_reference, mean_reads_comparison, mean_total_reference,
+mean_total_comparison, logit_reference, logit_comparison, test, t_stat, p_value,
+p_adj` — per class and contrast, whether the class share of the endogenous
+composition differs between conditions. The share is tested on the logit scale
+(class vs the rest of the pool): `test = lm_batch` when the contrast carries a
+usable batch (`lm(logit ~ batch + condition)`, condition coefficient) and
+`test = welch` otherwise; `p_adj` is Benjamini-Hochberg across classes within a
+contrast. `mean_reads_*`/`mean_total_*` are the absolute class reads and the
+endogenous total. The composition is relative and the replicate number is small,
+so read it as indicative and together with `composition_delta.tsv`.
+
+`biotype/biotype_mirna_counts.tsv` (or `biotype_putative_mirna_counts.tsv` with
+`mirna_prepass`): counts per RNAcentral miRNA locus from the genome pass (`feature`
+is the merged-locus id, with `chr/start/end/strand`; one column per sample; `total`
+sums the samples). Rows are loci, not ids: a multi-copy RNA gives the same `feature`
+in several rows. The per-sample column sums equal the matching class row of
+`biotype_counts.tsv` (`miRNA`, or `putative_miRNA` with the pre-pass); there is no DE
+here (miRNA DE comes from mirtop).
+
+`biotype/*_multimap.tsv`: per sample, that class split into `mirna_single_reads` /
+`mirna_multi_reads` (with `mirna_multi_frac` and `n_loci`), so a gap driven by
+multi-mapping reads (counted whole here, 1/k in mirtop) is visible.
 
 `biotype/biotype_comparison.tsv`: per sample, biotype counts/percent vs the mirtop/mirTrace
 estimates — `biotype_miRNA` vs `mirtop_miRNA`, `biotype_tRNA` vs `mirtrace_tRNA`,
 `biotype_rRNA` vs `mirtrace_rRNA`. All percentages are over the mirTrace-passed total
-(`mirtrace_total`), the same read universe the biotype counts.
+(`mirtrace_total`), the same read universe the biotype counts. With `mirna_prepass`
+`biotype_miRNA` follows the mirtop read set by construction (it sits ~+0.4 % above the
+raw mirtop table; the ~+2 % against `mirtop_miRNA` is the isomiR filter that only the
+DE applies).
 
 `biotype/de/<class>/<contrast_id>/de_*.tsv`: feature-level DE per RNA class, same
 columns as the miRNA `de_*.tsv`, one row per merged annotated feature.

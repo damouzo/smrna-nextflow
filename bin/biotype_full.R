@@ -33,6 +33,10 @@ option_list <- list(
               help = "mature/spliced tRNA transcriptome FASTA; when set, reads are aligned to it before the genome [optional]"),
   make_option("--trna_trim3p", type = "integer", default = 0,
               help = "nt trimmed from 3' in the tRNA pre-pass (keep 0 to keep the CCA end) [default 0]"),
+  make_option("--trna_add_cca", type = "logical", default = TRUE,
+              help = "append the post-transcriptional 3' CCA to every tRNA reference sequence [default TRUE]"),
+  make_option("--mirna_prepass", type = "logical", default = FALSE,
+              help = "miRNA pre-pass: reads mirtop assigns to a miRNA become class 'miRNA' (counted from the collapsed FASTA) and leave the genome pass; the RNAcentral miRNA loci become 'putative_miRNA' [default FALSE]"),
   make_option("--min_cpm", type = "double", help = "min CPM [required]"),
   make_option("--min_total_count", type = "double", help = "min total count [required]"),
   make_option("--alpha", type = "double", help = "FDR threshold [required]"),
@@ -90,6 +94,34 @@ con  <- fread(opt$contrasts)
 samples <- as.character(meta$sample_id)
 
 # ------------------------------------------------------------------------
+# miRNA pre-pass. When on, the reads mirtop assigns to a miRNA define the
+# 'miRNA' class (the same universe the DE uses), so the composition and the DE
+# agree; they are removed from the genome pass and counted from the collapsed
+# FASTA (integer counts) rather than from mirtop's 1/k split. The RNAcentral
+# miRNA loci that mirtop did not claim become 'putative_miRNA' (build_annotation
+# relabels them). The set is the sample's sequences with a positive mirtop count.
+# ------------------------------------------------------------------------
+mirna_prepass <- isTRUE(opt$mirna_prepass)
+mirna_class_name <- if (mirna_prepass) "putative_miRNA" else "miRNA"
+mirna_file_stem <- if (mirna_prepass) "biotype_putative_mirna" else "biotype_mirna"
+mirna_seqs <- list()
+if (mirna_prepass) {
+  mp <- file.path(opt$nfcore_dir, "mirna_quant", "mirtop", "joined_samples_mirtop.tsv")
+  if (!file.exists(mp)) stop(sprintf("mirna_prepass is on but the mirtop table is missing: %s", mp), call. = FALSE)
+  mt <- fread(mp)
+  if (!"Read" %in% names(mt)) stop("mirtop joined table has no 'Read' column.", call. = FALSE)
+  for (s in samples) {
+    if (!s %in% names(mt)) {
+      warning(sprintf("mirtop table has no column for %s; no miRNA pre-pass for it.", s), call. = FALSE)
+      next
+    }
+    mirna_seqs[[s]] <- unique(toupper(mt$Read[mt[[s]] > 0]))
+  }
+  message(sprintf("miRNA pre-pass on: sequences for %d/%d samples (class '%s' removed from the genome pass; RNAcentral miRNA loci -> putative_miRNA).",
+                  length(mirna_seqs), length(samples), mirna_class_name))
+}
+
+# ------------------------------------------------------------------------
 # Construct (shRNA) probes: reads matching a probe are labelled 'construct'
 # before any genome assignment. Empty when no probes are configured. The
 # matching rule is the shared bin/construct_match.R, sourced from the staged
@@ -137,6 +169,11 @@ harmonize_chr <- function(x) {
 build_annotation <- function(path) {
   bed <- fread(opt$ncrna_bed, header = FALSE, sep = "\t", select = c(1, 2, 3, 4, 6, 14))
   setnames(bed, c("chr", "start", "end", "feature_id", "strand", "class"))
+  # With the miRNA pre-pass, the RNAcentral 'miRNA' loci only receive reads that
+  # mirtop did not claim (the true miRNAs are counted in that pre-pass); relabel
+  # them so the 'miRNA' class stays exactly the mirtop universe and the two are
+  # never mixed. Without the pre-pass, the class stays 'miRNA'.
+  if (mirna_prepass) bed[class == "miRNA", class := mirna_class_name]
   bed <- bed[class %in% priority & !class %in% c("lncRNA", "protein_coding")]
   bed[, chr := harmonize_chr(chr)]
   bed[, `:=`(score = ".")]
@@ -225,24 +262,37 @@ if (is.null(index_prefix) || !file.exists(paste0(index_prefix, ".1.ebwt"))) {
 # aligned to it before the genome, so reads spanning a tRNA splice junction or
 # carrying processed ends (which do not map contiguously on the genome) are
 # counted as tRNA instead of falling into unmapped/mapped_unannotated.
+# The reference is rewritten to the DNA alphabet: GtRNAdb (and other tRNA
+# references) use U while the reads are DNA (T), and bowtie does not align a T
+# read against a U reference. With trna_add_cca the post-transcriptional 3' CCA
+# is also appended to every sequence.
 # ------------------------------------------------------------------------
+prepare_trna_fasta <- function(in_fa, out_fa, add_cca) {
+  con <- if (grepl("\\.gz$", in_fa)) gzfile(in_fa, "r") else file(in_fa, "r")
+  on.exit(close(con))
+  out <- file(out_fa, "w")
+  on.exit(close(out), add = TRUE)
+  tail_cca <- if (add_cca) "CCA" else ""
+  name <- NULL; seq <- ""
+  flush_rec <- function() if (!is.null(name)) writeLines(c(paste0(">", name), paste0(seq, tail_cca)), out)
+  for (ln in readLines(con, warn = FALSE)) {
+    if (startsWith(ln, ">")) { flush_rec(); name <- sub("^>", "", ln); seq <- "" }
+    else seq <- paste0(seq, gsub("[Uu]", "T", ln))
+  }
+  flush_rec()
+}
+
 trna_index <- NULL
 if (!is.null(opt$trna_fasta) && nzchar(opt$trna_fasta)) {
   if (!file.exists(opt$trna_fasta)) stop(sprintf("tRNA reference not found: %s", opt$trna_fasta), call. = FALSE)
   trna_index <- file.path(getwd(), "trna_index")
-  fa <- opt$trna_fasta
-  if (grepl("\\.gz$", fa)) {
-    tmpfa <- tempfile("trna_", tmpdir = getwd(), fileext = ".fa")
-    system2("bash", c("-c", shQuote(sprintf("zcat %s > %s", shQuote(fa), shQuote(tmpfa)))))
-    system2("bowtie-build", c("-f", shQuote(tmpfa), shQuote(trna_index)),
-            stdout = "trna-build.out", stderr = "trna-build.log")
-    unlink(tmpfa)
-  } else {
-    system2("bowtie-build", c("-f", shQuote(fa), shQuote(trna_index)),
-            stdout = "trna-build.out", stderr = "trna-build.log")
-  }
+  # The prepared FASTA is plain text (the input may be gzipped), so build from it directly.
+  fa_dna <- file.path(getwd(), "trna_ref_prepared.fa")
+  prepare_trna_fasta(opt$trna_fasta, fa_dna, isTRUE(opt$trna_add_cca))
+  system2("bowtie-build", c("-f", shQuote(fa_dna), shQuote(trna_index)),
+          stdout = "trna-build.out", stderr = "trna-build.log")
   if (!file.exists(paste0(trna_index, ".1.ebwt"))) stop("bowtie-build for the tRNA reference failed; see trna-build.log", call. = FALSE)
-  message("biotype_full: tRNA pre-pass enabled.")
+  message(sprintf("biotype_full: tRNA pre-pass enabled (RNA->DNA: yes, CCA appended: %s).", isTRUE(opt$trna_add_cca)))
 }
 
 # ------------------------------------------------------------------------
@@ -318,6 +368,16 @@ assign_sample <- function(sample, top_seqs = NULL) {
   reads[, is_con := is_con]                 # keep it with the rows through the merge
   construct_count <- if (length(con_q) > 0) sum(reads$count[reads$is_con]) else 0
 
+  # miRNA pre-pass: reads that mirtop assigns to a miRNA become class 'miRNA' and
+  # leave the genome pass. Counted from the collapsed FASTA (integer counts); the
+  # mirtop counts (1/k, fractional) are used only to define the sequence set. Runs
+  # BEFORE the tRNA pre-pass, so a miRBase miRNA of tRNA origin is not lost to tRNA.
+  mi_q <- character(0)
+  if (length(mirna_seqs) > 0) {
+    mi_q <- reads$qname[toupper(reads$seq) %in% mirna_seqs[[sample]] & !reads$is_con]
+  }
+  reads[, is_mi := qname %in% mi_q]
+
   # tRNA pre-pass: align to the tRNA reference first. Reads that align (1..max_hits,
   # construct reads excluded) become class 'tRNA' with their own feature ids and are
   # removed from the genome pass, so every read still counts in exactly one class.
@@ -327,8 +387,8 @@ assign_sample <- function(sample, top_seqs = NULL) {
     tsam <- paste0(sample, ".trna.sam")
     system2("bowtie",
             c("-S", "--sam-nohead", "-f", "-v", opt$bowtie_mismatches,
-              "-k", opt$bowtie_max_hits + 1,
-              "--best", "--strata", "-3", opt$trna_trim3p, "-p", opt$threads,
+              "--norc", "-a", "--best", "--strata",
+              "-3", opt$trna_trim3p, "-p", opt$threads,
               shQuote(trna_index), shQuote(fa)),
             stdout = tsam, stderr = paste0(sample, ".trna.log"))
     tsam_dt <- fread(cmd = sprintf("cut -f1-6 %s", shQuote(tsam)), header = FALSE, sep = "\t")
@@ -339,13 +399,19 @@ assign_sample <- function(sample, top_seqs = NULL) {
     }
     if (nrow(tsam_dt) > 0) {
       tn <- tsam_dt[, .(n_align = .N), by = qname]
-      tn <- tn[n_align <= opt$bowtie_max_hits & !qname %in% con_q]
+      # Unlike the genome pass, the tRNA pre-pass keeps every alignment (-a): the
+      # class total is what matters and 1/n_align spreads the read over the copies,
+      # so a read matching more than bowtie_max_hits copies is not discarded.
+      tn <- tn[!qname %in% con_q & !qname %in% mi_q]
       tsam_dt <- merge(tsam_dt[qname %in% tn$qname], tn, by = "qname")
       tsam_dt <- merge(tsam_dt, reads[, .(qname, count)], by = "qname")
       tsam_dt[, w := count / n_align]
-      trna_feat <- tsam_dt[, .(w = sum(w)), by = .(qname, trna_feature = rname)]
+      trna_feat <- tsam_dt[, .(w = sum(w)), by = .(qname, trna_feature = paste0("gtRNAdb|", rname))]
       trna_q <- unique(trna_feat$qname)
     }
+    # Diagnostic: how much the pre-pass actually catches (it should be large; a few
+    # hundred reads means the reference did not align, e.g. a U/T alphabet mismatch).
+    message(sprintf("biotype %s: tRNA pre-pass weight %.0f (%d reads).", sample, sum(trna_feat$w), length(trna_q)))
   }
   reads[, is_trna := qname %in% trna_q]
 
@@ -363,27 +429,32 @@ assign_sample <- function(sample, top_seqs = NULL) {
   sam <- fread(cmd = sprintf("cut -f1-11 %s", shQuote(sam_file)),
                header = FALSE, sep = "\t")
   if (nrow(sam) > 0 && length(trna_q) > 0) sam <- sam[!V1 %in% trna_q]
+  if (nrow(sam) > 0 && length(mi_q) > 0) sam <- sam[!V1 %in% mi_q]
   if (nrow(sam) == 0) {
     trna_w0  <- sum(trna_feat$w)
+    mirna_w0 <- sum(reads$count[reads$is_mi])
     rc0 <- data.table(qname = reads$qname, class = "unmapped")
     if (length(trna_q) > 0) rc0[qname %in% trna_q, class := "tRNA"]
+    if (length(mi_q) > 0)   rc0[qname %in% mi_q,   class := "miRNA"]
     if (length(con_q) > 0) rc0[qname %in% con_q, class := "construct"]
     top_annot <- top_seqs_annot(sample, reads, rc0, top_seqs)
-    trna_row0 <- if (length(trna_q) > 0) data.table(class = "tRNA", count = trna_w0) else NULL
+    trna_row0  <- if (length(trna_q) > 0) data.table(class = "tRNA", count = trna_w0) else NULL
+    mirna_row0 <- if (length(mi_q) > 0) data.table(class = "miRNA", count = mirna_w0) else NULL
     con_row <- if (has_probes) data.table(class = "construct", count = construct_count) else NULL
     fp0 <- data.table(sample_id = sample, class = "unmapped",
                       n_construct = construct_count, pct_of_construct = if (construct_count > 0) 100 else 0)
-    unmapped0 <- total_reads - construct_count - trna_w0
+    unmapped0 <- total_reads - construct_count - trna_w0 - mirna_w0
     trna_feat0 <- if (length(trna_q) > 0 && "tRNA" %in% de_classes)
       trna_feat[, .(count = sum(w)), by = .(feature = trna_feature)][, class := "tRNA"][, .(feature, class, count)] else
       data.table()
-    return(list(counts = rbindlist(list(data.table(class = "unmapped", count = unmapped0), trna_row0, con_row), fill = TRUE),
+    return(list(counts = rbindlist(list(data.table(class = "unmapped", count = unmapped0), mirna_row0, trna_row0, con_row), fill = TRUE),
                 features = trna_feat0, top_annot = top_annot,
                 top_unassigned = top_unassigned_seqs(reads, rc0), fp_audit = fp0,
+                mirna = data.table(), mirna_mm = data.table(),
                 stats = data.table(
                   sample = sample, total_reads = total_reads, unmapped = unmapped0,
                   construct = construct_count, multimap_gt_max = 0,
-                  annotated = trna_w0, mapped_unannotated = 0)))
+                  annotated = trna_w0 + mirna_w0, mapped_unannotated = 0)))
   }
   setnames(sam, c("qname", "flag", "rname", "pos", "mapq", "cigar",
                   "rnext", "pnext", "tlen", "seq", "qual"),
@@ -398,8 +469,8 @@ assign_sample <- function(sample, top_seqs = NULL) {
   reads <- merge(reads, n_by_read, by = "qname", all.x = TRUE)
   reads[is.na(n_align), n_align := 0L]
 
-  unmapped  <- sum(reads$count[reads$n_align == 0L & !reads$is_con & !reads$is_trna])
-  multimap  <- sum(reads$count[reads$n_align > opt$bowtie_max_hits & !reads$is_con & !reads$is_trna])
+  unmapped  <- sum(reads$count[reads$n_align == 0L & !reads$is_con & !reads$is_trna & !reads$is_mi])
+  multimap  <- sum(reads$count[reads$n_align > opt$bowtie_max_hits & !reads$is_con & !reads$is_trna & !reads$is_mi])
 
   # Keep construct reads here so the false-positive audit can see the class they
   # would have had; their weight is subtracted from the class counts below.
@@ -407,7 +478,8 @@ assign_sample <- function(sample, top_seqs = NULL) {
   aln <- sam[qname %in% assignable$qname]
   aln <- merge(aln, assignable[, .(qname, count, n_align)], by = "qname")
 
-  records <- 0; mapped_unannotated <- 0; feature_dt <- data.table()
+  mapped_unannotated <- 0; feature_dt <- data.table()
+  mirna_dt <- data.table(); mirna_mm <- data.table()
   class_counts <- data.table(class = character(), count = numeric())
   best <- data.table()
   if (nrow(aln) > 0) {
@@ -423,9 +495,9 @@ assign_sample <- function(sample, top_seqs = NULL) {
     # A (6) + B (7) + -wo overlap (1) = 14 columns; keep only what we need.
     # B's class (col 13) is already here, so no merge with the annotation.
     hits <- fread(inter_file, header = FALSE, sep = "\t",
-                  select = c(1, 2, 3, 4, 6, 10, 13),
+                  select = c(1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13),
                   col.names = c("r_chr", "r_start", "r_end", "r_name", "r_strand",
-                                "a_feature", "a_class"))
+                                "a_chr", "a_start", "a_end", "a_feature", "a_strand", "a_class"))
     if (nrow(hits) > 0) {
       hits[, prio := match(a_class, priority)]
       setorder(hits, r_chr, r_start, r_end, r_name, prio, a_feature)
@@ -444,6 +516,21 @@ assign_sample <- function(sample, top_seqs = NULL) {
       }
       feature_dt <- best[a_class %in% de_classes & !r_name %in% con_q,
                          .(count = sum(w)), by = .(feature = a_feature, class = a_class)]
+      # miRNA loci are exported on their own (per-locus composition counts) even
+      # though miRNA is not in de_classes (its DE comes from mirtop). Splitting the
+      # class total into single- vs multi-alignment reads lets a M6-vs-mirtop gap be
+      # traced to multi-mapping reads counted whole here vs mirtop's 1/k split.
+      mirna_best <- best[a_class == mirna_class_name & !r_name %in% con_q]
+      if (nrow(mirna_best) > 0) {
+        mirna_dt <- mirna_best[, .(count = sum(w)),
+                               by = .(feature = a_feature, chr = a_chr, start = a_start,
+                                      end = a_end, strand = a_strand)]
+        mirna_mm <- data.table(
+          mirna_reads        = sum(mirna_best$w),
+          mirna_single_reads = sum(mirna_best$w[mirna_best$n_align == 1L]),
+          mirna_multi_reads  = sum(mirna_best$w[mirna_best$n_align > 1L]),
+          n_loci             = uniqueN(mirna_best$a_feature))
+      }
       annotated_w_all   <- sum(best$w)
       con_unannotated_w <- sum(assignable$count[assignable$qname %in% con_q]) - con_w
       mapped_unannotated <- sum(assignable$count) - annotated_w_all - con_unannotated_w
@@ -462,9 +549,11 @@ assign_sample <- function(sample, top_seqs = NULL) {
 
   con_row  <- if (has_probes) data.table(class = "construct", count = construct_count) else NULL
   trna_row <- if (length(trna_q) > 0) data.table(class = "tRNA", count = sum(trna_feat$w)) else NULL
+  mirna_row <- if (length(mi_q) > 0) data.table(class = "miRNA", count = sum(reads$count[reads$is_mi])) else NULL
 
   counts <- rbindlist(list(
     class_counts[, .(class, count)],
+    mirna_row,
     trna_row,
     data.table(class = "unmapped", count = unmapped),
     data.table(class = "multimap_gt_max", count = multimap),
@@ -483,6 +572,7 @@ assign_sample <- function(sample, top_seqs = NULL) {
   unann <- setdiff(assignable$qname, best$r_name)
   if (length(unann) > 0) read_class[qname %in% unann, class := "mapped_unannotated"]
   if (length(trna_q) > 0) read_class[qname %in% trna_q, class := "tRNA"]
+  if (length(mi_q) > 0) read_class[qname %in% mi_q, class := "miRNA"]
 
   # False-positive audit: the class the construct reads would carry if they were
   # not labelled construct, using the exact biotype assignment above.
@@ -512,11 +602,13 @@ assign_sample <- function(sample, top_seqs = NULL) {
                       mapped_unannotated = mapped_unannotated)
   file.remove(sam_file)
   list(counts = counts, features = feature_dt, top_annot = top_annot, fp_audit = fp_audit,
-       top_unassigned = top_unassigned_seqs(reads, read_class), stats = stats)
+       top_unassigned = top_unassigned_seqs(reads, read_class),
+       mirna = mirna_dt, mirna_mm = mirna_mm, stats = stats)
 }
 
 all_counts <- list(); all_features <- list(); all_stats <- list(); all_top_annot <- list()
-all_top_un <- list(); all_fp <- list(); sample_total <- numeric(0)
+all_top_un <- list(); all_fp <- list(); all_mirna <- list(); all_mirna_mm <- list()
+sample_total <- numeric(0)
 top_seqs_by_sample <- if (!is.null(top_unknown)) split(top_unknown$sequence, top_unknown$sample_id) else list()
 for (s in samples) {
   res <- assign_sample(s, top_seqs_by_sample[[s]])
@@ -526,6 +618,8 @@ for (s in samples) {
   if (nrow(res$top_annot) > 0) all_top_annot[[s]] <- res$top_annot
   if (nrow(res$top_unassigned) > 0) { res$top_unassigned[, sample_id := s]; all_top_un[[s]] <- res$top_unassigned }
   if (has_probes && nrow(res$fp_audit) > 0) all_fp[[s]] <- res$fp_audit
+  if (nrow(res$mirna) > 0) { res$mirna[, sample := s]; all_mirna[[s]] <- res$mirna }
+  if (nrow(res$mirna_mm) > 0) { res$mirna_mm[, sample_id := s]; all_mirna_mm[[s]] <- res$mirna_mm }
   sample_total[s] <- res$stats$total_reads
   all_stats[[s]] <- res$stats
   message(sprintf("biotype %s done", s))
@@ -612,15 +706,21 @@ setnames(comp_by_sample_views, "class", "category")
 
 # ------------------------------------------------------------------------
 # Per-class proportion test (endogenous view). The composition is relative, so
-# the fraction of a class is tested on the logit scale (class vs the rest of the
-# endogenous pool) with a Welch t-test per class and contrast; p-values are
-# BH-adjusted across classes within each contrast. Exploratory: the counts are
-# compositional and n is small, so a p-value here is indicative.
+# the share of a class is tested on the logit scale (class vs the rest of the
+# endogenous pool). When the contrast's samples carry a usable batch (>= 2 levels,
+# not aliased with condition) the effect of condition is estimated from
+# logit ~ batch + condition, so the experiment is blocked; otherwise a Welch
+# t-test on the two groups is used. p-values are BH-adjusted across classes
+# within each contrast. Absolute reads per class and the endogenous total are
+# reported alongside. Exploratory: compositional data and few replicates.
 # ------------------------------------------------------------------------
-run_proportion_test <- function(cw) {
+run_proportion_test <- function(cw, counts_wide, denoms) {
   classes <- setdiff(names(cw), c("sample_id", "condition", "norm_group"))
   eps <- 1e-3
   logit <- function(p) log((p + eps) / (1 - p + eps))
+  abs_m <- as.matrix(counts_wide[, ..samples]); rownames(abs_m) <- counts_wide$class
+  batch_col <- if (!is.null(opt$batch_col) && nzchar(opt$batch_col) &&
+                   opt$batch_col %in% names(meta)) opt$batch_col else NULL
   rows <- list()
   for (i in seq_len(nrow(con))) {
     r <- con[i]
@@ -629,27 +729,54 @@ run_proportion_test <- function(cw) {
     ref <- as.character(grp$sample_id[grp[[variable]] == r$reference])
     cmp <- as.character(grp$sample_id[grp[[variable]] == r$treatment])
     if (length(ref) < 2 || length(cmp) < 2) next
+    sel  <- c(ref, cmp)
+    cond <- factor(c(rep(as.character(r$reference), length(ref)),
+                     rep(as.character(r$treatment), length(cmp))),
+                   levels = c(as.character(r$reference), as.character(r$treatment)))
+    bv <- if (!is.null(batch_col)) as.character(meta[[batch_col]][match(sel, meta$sample_id)]) else rep(NA_character_, length(sel))
+    use_batch <- !is.null(batch_col) && !anyNA(bv) && length(unique(bv)) >= 2
     for (cl in classes) {
-      pr <- cw[[cl]][cw$sample_id %in% ref] / 100
-      pc <- cw[[cl]][cw$sample_id %in% cmp] / 100
+      pr <- cw[[cl]][match(ref, cw$sample_id)] / 100
+      pc <- cw[[cl]][match(cmp, cw$sample_id)] / 100
       if (length(pr) < 2 || length(pc) < 2) next
       lr <- logit(pr); lc <- logit(pc)
-      tt <- tryCatch(stats::t.test(lc, lr), error = function(e) NULL)
+      tst <- NA_real_; pv <- NA_real_; method <- "welch"
+      if (use_batch) {
+        fit <- tryCatch(stats::lm(y ~ batch + condition,
+                                  data = data.frame(y = c(lr, lc), condition = cond, batch = factor(bv))),
+                        error = function(e) NULL)
+        co <- if (!is.null(fit)) tryCatch(summary(fit)$coefficients, error = function(e) NULL) else NULL
+        cidx <- if (!is.null(co)) grep("^condition", rownames(co)) else integer(0)
+        if (length(cidx) == 1L && is.finite(co[cidx, "t value"])) {
+          tst <- unname(co[cidx, "t value"]); pv <- unname(co[cidx, "Pr(>|t|)"]); method <- "lm_batch"
+        }
+      }
+      if (is.na(pv)) {
+        tt <- tryCatch(stats::t.test(lc, lr), error = function(e) NULL)
+        tst <- if (is.null(tt)) NA_real_ else unname(tt$statistic)
+        pv  <- if (is.null(tt)) NA_real_ else tt$p.value
+        method <- "welch"
+      }
       rows[[length(rows) + 1]] <- data.table(
         contrast_id = as.character(r$contrast_id), view = "endogenous", category = cl,
         n_reference = length(pr), n_comparison = length(pc),
         mean_reference = mean(pr), mean_comparison = mean(pc),
         delta_pp = 100 * (mean(pc) - mean(pr)),
+        mean_reads_reference = mean(abs_m[cl, ref]), mean_reads_comparison = mean(abs_m[cl, cmp]),
+        mean_total_reference = mean(denoms[ref]), mean_total_comparison = mean(denoms[cmp]),
         logit_reference = mean(lr), logit_comparison = mean(lc),
-        t_stat = if (is.null(tt)) NA_real_ else unname(tt$statistic),
-        p_value = if (is.null(tt)) NA_real_ else tt$p.value)
+        test = method,
+        t_stat = tst, p_value = pv)
     }
   }
   d <- if (length(rows) > 0) rbindlist(rows) else
     data.table(contrast_id = character(), view = character(), category = character(),
                n_reference = integer(), n_comparison = integer(), mean_reference = numeric(),
-               mean_comparison = numeric(), delta_pp = numeric(), logit_reference = numeric(),
-               logit_comparison = numeric(), t_stat = numeric(), p_value = numeric())
+               mean_comparison = numeric(), delta_pp = numeric(),
+               mean_reads_reference = numeric(), mean_reads_comparison = numeric(),
+               mean_total_reference = numeric(), mean_total_comparison = numeric(),
+               logit_reference = numeric(), logit_comparison = numeric(),
+               test = character(), t_stat = numeric(), p_value = numeric())
   if (nrow(d) > 0) d[, p_adj := stats::p.adjust(p_value, method = "BH"), by = contrast_id]
   d
 }
@@ -770,6 +897,29 @@ fp_out <- if (length(all_fp) > 0) rbindlist(all_fp, fill = TRUE) else
 setorder(fp_out, sample_id, class)
 fwrite(fp_out, "deliverables/qc/construct_fp_audit.tsv", sep = "\t", quote = FALSE, na = "")
 
+# Per-locus counts of the RNAcentral miRNA loci from the genome pass (deliverables,
+# no DE). The file name follows the class: `biotype_mirna_*` normally, and
+# `biotype_putative_mirna_*` with the miRNA pre-pass (the class is then
+# `putative_miRNA`). Column sums equal that class row of biotype_counts.tsv. The
+# companion multimap table splits the class into single- vs multi-alignment reads.
+if (length(all_mirna) > 0) {
+  mirna_long <- rbindlist(all_mirna, fill = TRUE)
+  mirna_wide <- dcast(mirna_long, feature + chr + start + end + strand ~ sample,
+                      value.var = "count", fill = 0)
+  for (sm in samples) if (!sm %in% names(mirna_wide)) mirna_wide[, (sm) := 0]
+  mirna_wide[, total := rowSums(.SD), .SDcols = samples]
+  setorder(mirna_wide, -total)
+  setcolorder(mirna_wide, c("feature", "chr", "start", "end", "strand", samples, "total"))
+  fwrite(mirna_wide, sprintf("deliverables/biotype/%s_counts.tsv", mirna_file_stem), sep = "\t", quote = FALSE)
+}
+if (length(all_mirna_mm) > 0) {
+  mm <- rbindlist(all_mirna_mm, fill = TRUE)
+  mm[, mirna_multi_frac := ifelse(mirna_reads > 0, mirna_multi_reads / mirna_reads, 0)]
+  setcolorder(mm, c("sample_id", "mirna_reads", "mirna_single_reads", "mirna_multi_reads",
+                    "mirna_multi_frac", "n_loci"))
+  fwrite(mm, sprintf("deliverables/biotype/%s_multimap.tsv", mirna_file_stem), sep = "\t", quote = FALSE)
+}
+
 # Top unassigned sequences (unmapped / multimap_gt_max / mapped_unannotated):
 # per sample and, aggregated, per norm_group, so the report can show what the
 # unassignable reads actually are.
@@ -830,7 +980,7 @@ fwrite(comp_delta_views[, .(contrast_id, view, category, mean_reference, mean_co
        "deliverables/biotype/composition_delta_3views.tsv", sep = "\t", quote = FALSE, na = "")
 
 if (isTRUE(opt$run_proportion_test)) {
-  prop_test <- run_proportion_test(comp_wide)
+  prop_test <- run_proportion_test(comp_wide, counts_wide, view_denoms$endogenous)
   fwrite(prop_test, "deliverables/biotype/composition_proportion_test.tsv",
          sep = "\t", quote = FALSE, na = "")
   message(sprintf("biotype_full: proportion test rows: %d", nrow(prop_test)))
