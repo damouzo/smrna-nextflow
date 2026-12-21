@@ -183,13 +183,16 @@ cat("\n# QC\n\n")
 cat("\n## QC overview {.tabset .tabset-pills}\n\n")
 cprobe  <- read_tsv(ddir("qc", "construct_by_probe.tsv"))
 has_probes <- !is.null(cprobe) && nrow(cprobe) > 0
-qc_codes <- "`LM` LOW_MIRNA_FRAC (fraction of miRNA in the **endogenous** denominator, so it measures real miRNA loss rather than dilution by the construct), `HT` HIGH_TRNA_FRAC, `HR` HIGH_RRNA_FRAC, `LD` LOW_DEPTH, `DS` DOMINANT_SEQ"
+qc_codes <- "`LM` LOW_MIRNA_FRAC, `HT` HIGH_TRNA_FRAC, `HR` HIGH_RRNA_FRAC (the three composition flags use the **endogenous** denominator, mirTrace reads minus construct reads, so they measure real class loss rather than dilution by the construct), `LD` LOW_DEPTH, `DS` DOMINANT_SEQ"
 if (has_probes) qc_codes <- paste0(qc_codes, ", `CF` CONSTRUCT_FRAC")
 cat(sprintf("Red bars and points mark QC-flagged samples; grey marks the rest. Labels carry the sample flag codes, comma-separated (e.g. `LM,LD`): red = QC flags, black = annotation flags. Codes: %s.\n\n", qc_codes))
-qc_ov_vars <- c("mirtrace_pct_miRNA", "mirtrace_pct_tRNA", "mirtrace_pct_rRNA",
-                "mirtrace_pct_unknown", "mirna_reads_mirtop")
-for (v in qc_ov_vars) {
-  cat(sprintf("\n### %s\n\n", v))
+qc_ov_vars <- c(mirtrace_pct_miRNA = "miRNA fraction (endogenous denominator)",
+                mirtrace_pct_tRNA  = "tRNA fraction (endogenous denominator)",
+                mirtrace_pct_rRNA  = "rRNA fraction (endogenous denominator)",
+                mirtrace_pct_unknown = "unknown fraction (mirTrace denominator)",
+                mirna_reads_mirtop = "miRNA reads (mirtop)")
+for (v in names(qc_ov_vars)) {
+  cat(sprintf("\n### %s\n\n", qc_ov_vars[[v]]))
   img(ddir("qc", "plots", paste0("qc_overview_", v, ".png")), required = TRUE)
 }
 cat("\n### miRNA fraction (per sample)\n\n")
@@ -307,25 +310,25 @@ cat("\n# Composition\n\n")
 if (!dir.exists(bio_dir)) {
   cat("_(biotype module not run)_\n\n")
 } else {
-  cat("Composition of each sample (and group mean) by RNA class from the biotype module, shown as percent or read counts in stacked bars. Percent views scale one of three read sets to 100 %: `endogenous` (every read except those matching a declared construct, such as the shRNA probes; identical to `all` when no construct is configured), `all` (every read) and `annotated` (only reads assigned to a known RNA class). Count views show the same classes as read counts, so bar height is that set's total. `construct` appears only in `all`; `mapped_unannotated`, `multimap_gt_max` and `unmapped` appear in `endogenous` and `all`.\n\n")
+  cat("Composition of each sample (and group mean) by RNA class from the biotype module, shown as percent or read counts in stacked bars. Percent views scale one of three read sets to 100 %: `endogenous` (reads except those matching a declared construct; equals `all` when no construct is set), `all` (every read) and `annotated` (reads on a known RNA class). Count views are the same classes as read counts. `construct` appears only in `all`; `mapped_unannotated`, `multimap_gt_max` and `unmapped` appear in `endogenous` and `all`.\n\n")
 
-  cat("**How reads are classified.** The unit is the unique QC-passed sequence (collapsed reads, weighted by abundance). Sequences matching a declared construct (the shRNA probes) are identified first and reported as `construct`; they are kept out of all the steps below. The rest go through the following steps in this order.\n\n")
+  cat("**How reads are classified.** The unit is the unique QC-passed sequence (collapsed reads, weighted by abundance). Sequences matching a declared construct (the shRNA probes) are reported as `construct` and kept out of the steps below; the rest go through them in order.\n\n")
 
-  cat("1. **miRNA pre-pass.** Sequences that mirtop assigns to a mature miRNA, the same set the differential expression uses, are counted as `miRNA` and removed from the later steps. With the pre-pass off, `miRNA` instead comes from the RNAcentral annotation in step 3, where it ranks first.\n\n")
+  cat("1. **miRNA pre-pass.** Sequences that mirtop assigns to a miRNA, isomiRs included (that is, before the isomiR filter applied for differential expression), are counted as `miRNA` and removed from the later steps. With the pre-pass off, `miRNA` instead comes from the RNAcentral annotation in step 3, where it ranks first.\n\n")
 
   trna_fa <- par_val("trna_fasta", "")
   if (nzchar(trna_fa) && trna_fa != "NA") {
-    cat(sprintf("2. **tRNA pre-pass.** The remaining sequences are aligned to the mature tRNA transcriptome `%s` (same strand, `--norc`; all copies reported `-a` and split 1/k; &le; %s mismatch; `trim3p = %s`; the 3' CCA is appended when `trna_add_cca = %s`). Those that align are counted as `tRNA` and removed from the genome pass, so tRNA reads that do not map contiguously to the genome (splice junctions, processed ends, the 3' CCA) are not lost as `unmapped`. Their features are named `gtRNAdb|...`, distinct from the RNAcentral ids of the genome pass, so the per-class tRNA table can mix both nomenclatures.\n\n",
+    cat(sprintf("2. **tRNA pre-pass.** The rest are aligned to the mature tRNA transcriptome `%s` (same strand, `--norc`; all copies reported `-a`, split 1/k; `&le; %s mismatch`; `trna_trim3p = %s`; 3' CCA appended when `trna_add_cca = %s`). Those that align are counted as `tRNA` and leave the genome pass, so reads that map non-contiguously to the genome (splice junctions, processed ends, the 3' CCA) are not lost as `unmapped`. Their features are named `gtRNAdb|...`, so the per-class tRNA table mixes both nomenclatures.\n\n",
                 basename(trna_fa), thr_val("bowtie_mismatches"), thr_val("trna_trim3p"), thr_val("trna_add_cca")))
   } else {
     cat("2. **tRNA pre-pass.** Not configured (`trna_fasta` empty).\n\n")
   }
 
-  cat(sprintf("3. **Genome pass.** The rest are aligned end-to-end to %s with bowtie1 (&le; %s mismatches, no indels, `trim3p = %s` nt). A sequence with more than %s alignments is `multimap_gt_max`; one with no alignment is `unmapped`. Each alignment takes the class of an annotated interval on the same strand that covers &ge; %s of the read (bedtools); if it overlaps several classes, the highest in the priority order `%s` wins (with the miRNA pre-pass no genome locus carries the `miRNA` class, so the effective order starts at `tRNA`). Alignments that overlap no annotated class are `mapped_unannotated`. A sequence with N alignments contributes 1/N to each. Intervals come from RNAcentral ncRNA (circRNA and piRNA excluded) plus `lncRNA` and `protein_coding` from Ensembl, deduplicated and merged within each class.\n\n",
+  cat(sprintf("3. **Genome pass.** The rest are aligned end-to-end to %s with bowtie1 (`&le; %s mismatch`, no indels, `trim3p = %s` nt). More than %s alignments is `multimap_gt_max`; none is `unmapped`. Each alignment takes the class of a same-strand annotated interval covering `&ge; %s` of the read (bedtools); if it overlaps several classes, the priority order `%s` decides (with the miRNA pre-pass no genome locus carries `miRNA`, so the effective order starts at `tRNA`), and no overlap gives `mapped_unannotated`. A sequence with N alignments contributes 1/N to each. Intervals come from RNAcentral ncRNA (circRNA and piRNA excluded) plus Ensembl `lncRNA` and `protein_coding`, merged within each class.\n\n",
               basename(par_val("genome_fasta")), thr_val("bowtie_mismatches"), thr_val("trim3p"),
               thr_val("bowtie_max_hits"), thr_val("min_overlap_frac"), par_val("biotype_priority")))
 
-  cat("**Notes.** `putative_miRNA` holds loci that RNAcentral labels miRNA but that have no miRBase support and are not claimed by mirtop; it ranks below the specific ncRNA classes, so a read over both a doubtful miRNA entry and a better-supported class (e.g. an Rfam Y RNA) is counted in the latter. Read it as \"unconfirmed\", not as miRNA. miRNA quantification for differential expression uses mirtop (release pinned by path, see the Appendix audit) and is independent of this annotation.\n\n")
+  cat("**Notes.** `putative_miRNA` holds loci that RNAcentral labels miRNA but that have no miRBase support and that mirtop does not claim; it ranks below the specific ncRNA classes, so a read over both a doubtful miRNA entry and a better-supported class is counted in the latter — read it as \"unconfirmed\". miRNA quantification for differential expression uses mirtop (release pinned by path, see the Appendix audit) and does not depend on this annotation.\n\n")
   # Composition tables: percent per sample in the three denominators, plus the
   # small per-contrast delta table in the three denominators.
   open_details("Composition tables")
@@ -392,7 +395,22 @@ main_cids <- if (!is.null(de_summary)) sort(unique(de_summary$contrast_id[de_sum
 show_dt(if (is.null(de_summary)) NULL else de_summary[run == "main"], "Per-contrast DE summary (main run)")
 
 open_details("Concordance: main vs each sensitivity (robustness check)")
-show_dt(read_tsv(ddir("de", "concordance.tsv")), "Concordance: main vs each sensitivity")
+cat(sprintf(paste0(
+  "Each sensitivity re-fits the model after a single change and is compared with `main` per contrast. ",
+  "`spearman_log2fc` is a rank correlation: it stays near 1 when a change moves every log2FC by a constant, so it does **not** see a normalisation-driven shift. ",
+  "`median_delta_log2fc` (run_b - run_a) and `slope_log2fc` expose that shift, and `n_sig_shared` / `n_sig_main_only` / `n_sig_sens_only` / `n_sig_discordant` show how the significant set moves. ",
+  "A row with |median_delta_log2fc| > %s means the sensitivity changes the result, not just the ranking.\n\n"),
+  thr_val("concordance_delta_warn")))
+conc <- read_tsv(ddir("de", "concordance.tsv"))
+if (!is.null(conc) && "median_delta_log2fc" %in% names(conc)) {
+  w   <- suppressWarnings(as.numeric(thr_val("concordance_delta_warn", "1e9")))
+  big <- !is.na(conc$median_delta_log2fc) & abs(conc$median_delta_log2fc) > w
+  if (any(big)) {
+    cat(sprintf("<span style=\"color:firebrick\">**%d row(s) exceed the warning threshold**: %s.</span>\n\n",
+                sum(big), paste(sprintf("%s / %s", conc$contrast_id[big], conc$run_b[big]), collapse = ", ")))
+  }
+}
+show_dt(conc, "Concordance: main vs each sensitivity")
 close_details()
 
 cat("\n## Volcanos {.tabset .tabset-pills}\n\n")
@@ -484,7 +502,7 @@ if (!dir.exists(cc)) {
 cat("\n# isomiRs\n\n")
 iso <- ddir("isomir")
 if (dir.exists(iso)) {
-  cat(sprintf("**Exploratory.** IsomiR profiles per miRNA/sample from the collapsed reads: canonical vs 5' shifted, 3' shifted and 3' added variants (weighted 1/k, miRNAs with < %s reads dropped). Shifts and tails are indicative; treat them with caution.\n\n", thr_val("isomir_min_reads")))
+  cat(sprintf("**Exploratory.** IsomiR profiles per miRNA/sample from the collapsed reads: canonical vs 5' shifted, 3' shifted and 3' added variants (weighted 1/k, miRNAs with < %s reads dropped). A read can carry several modifications at once, so these categories are **not mutually exclusive** and the per-category fractions do not sum to 1; the bars are grouped side by side, not stacked. Shifts and tails are indicative; treat them with caution.\n\n", thr_val("isomir_min_reads")))
   cat("\n## isomiR fractions {.tabset .tabset-pills}\n\n")
   cat("\n### per sample\n\n");   img(file.path(iso, "isomir_fraction_stacked_bar.png"))
   cat("\n### per group\n\n");    img(file.path(iso, "isomir_fraction_stacked_bar_by_group.png"))
@@ -522,7 +540,7 @@ if (dir.exists(iso)) {
 cat("\n# Functional enrichment\n\n")
 fun <- ddir("functional")
 if (dir.exists(fun)) {
-  cat(sprintf("**Exploratory.** Targets use miRTarBase evidence '%s'. Validated targets concentrate on a few well-studied miRNAs (e.g. miR-21 has hundreds, most miRNAs none), so the enrichment reflects those few miRNAs. `n_go_terms_sig` counts terms with p.adjust < %s; a direction is omitted when it has too few validated targets. `unmatched_mirnas.tsv` separates a name absent from miRTarBase (possible miRBase-version mismatch) from a name present but with no target at this evidence level.\n\n",
+  cat(sprintf("**Exploratory.** Targets use miRTarBase evidence '%s'. Validated targets concentrate on a few well-studied miRNAs (e.g. miR-21 has hundreds, most miRNAs none), so the enrichment reflects those few miRNAs. `n_go_terms_sig` counts terms with p.adjust < %s; a direction is omitted when it has too few validated targets. `miRNA_direction` is the direction of the **miRNA**, not of the target genes: terms under `up` are the validated targets of the miRNAs that go up, which suggests repression of those genes. `unmatched_mirnas.tsv` separates a name absent from miRTarBase (possible miRBase-version mismatch) from a name present but with no target at this evidence level.\n\n",
               par_val("mirtarbase_evidence"), thr_val("alpha")))
   f <- list.files(fun, pattern = "^ora_top_terms_.*\\.png$", full.names = TRUE)
   if (length(f) == 0) {
@@ -582,7 +600,7 @@ if (dir.exists(ddir("biotype"))) {
 }
 
 if (dir.exists(ddir("functional"))) {
-  cat(sprintf("**Functional enrichment.** Validated miRTarBase targets (evidence '%s') are matched by mature miRNA name; GO BP over-representation (clusterProfiler) runs per contrast/direction when there are >= %s significant miRNAs with a target and >= %s target genes. The universe is the targets of every tested miRNA.\n\n",
+  cat(sprintf("**Functional enrichment.** Validated miRTarBase targets (evidence '%s') are matched by mature miRNA name; GO BP over-representation (clusterProfiler) runs per contrast and per miRNA direction when there are >= %s significant miRNAs with a target and >= %s target genes. The universe is the targets of every tested miRNA. Terms are grouped by `miRNA_direction` (the direction of the miRNA): a term under `up` holds the targets of the miRNAs that go up, so it suggests repression of those genes, not up-regulation.\n\n",
               par_val("mirtarbase_evidence"), thr_val("min_sig_mirnas"), thr_val("min_target_genes")))
 }
 
@@ -608,13 +626,23 @@ cat("- `sens_condition` (cell-line groups with a usable batch) is the contrast w
 cat("- The mirTrace RNA-class composition is QC; the composition used for interpretation is the biotype module (see the Composition section).\n")
 cat("- Samples carry QC and annotation flags; QC-flagged samples are kept in `main`, and only `sens_no_qc_flagged` drops them.\n")
 if (!is.null(qc_table) && "construct_frac" %in% names(qc_table) && any(qc_table$construct_frac > 0, na.rm = TRUE)) {
-  cat("- Some libraries carry the construct (shRNA), which can dominate the reads in the knockdown samples. The miRNA DE is not affected (it normalises on miRNA only), but the useful miRNA signal is lower there; the composition uses the endogenous denominator (construct removed) by default.\n")
+  cat("- Some libraries carry the construct (shRNA), which can dominate the reads in the knockdown samples, so the useful miRNA signal is lower there. The miRNA DE is normalised on the miRNA counts themselves (median-of-ratios), i.e. it is **relative to the miRNA pool**: if the knockdown changes that pool (the miRNA share of the endogenous reads falls in NB4 sh), the median log2FC shifts and the number of hits depends on the normalisation. `concordance.tsv` reports the shift for `sens_total_norm` (endogenous-read normalisation); read the direction of the hits with that in mind.\n")
 }
 cat("- Reads are fragments of the parent RNA (tRNA/rRNA/snoRNA/snRNA), not the whole molecule; relative abundance is not comparable between classes.\n")
 cat("- Conventional small-RNA libraries detect modified RNAs poorly, notably tRNA-derived fragments (a modification-driven mismatch/loss can drop the read).\n")
 cat("- DE by class, isomiRs and functional enrichment are exploratory; identifiers and terms are not curated for a wet-lab decision.\n")
 cat("- `putative_miRNA` is a catch-all of loci that RNAcentral labels miRNA without miRBase support; read it as \"unconfirmed\", not as miRNA.\n")
-cat("- A construct (shRNA) probe whose sequence is not yet confirmed by the wet lab is provisional; a specific but low-abundance control probe (about 0.5 million reads per sample here) changes the composition denominators little.\n")
+con_probe_note <- ""
+if (has_probes) {
+  cp_ok <- as.data.table(copy(cprobe))[!is.na(probe_id) & probe_id != "ambiguous" & !is.na(n_reads) & n_reads > 0]
+  if (nrow(cp_ok) > 0) {
+    per_samp <- cp_ok[, .(n_reads = sum(n_reads)), by = .(sample_id, probe_id)]
+    low <- per_samp[, .(median_reads = stats::median(n_reads)), by = probe_id][which.min(median_reads)]
+    con_probe_note <- sprintf(" The least abundant declared probe carries a median of about %s reads per sample, so it changes the composition denominators little.",
+                              format(round(low$median_reads, -3), big.mark = ",", scientific = FALSE, trim = TRUE))
+  }
+}
+cat(sprintf("- A construct (shRNA) probe whose sequence is not yet confirmed by the wet lab is provisional.%s\n", con_probe_note))
 cat("- Composition is relative: a gain in one class shows as a loss in the others, so a class percentage can fall without the molecules falling; for miRNA, use the DE.\n")
 cat("- The per-class proportion test in the cell-line groups has only 2 residual degrees of freedom (6 samples, three experiments + condition); its p-values are at best orienting. Check whether the sign repeats across the three experiments rather than the p-value alone.\n")
 close_details()
@@ -691,6 +719,7 @@ if (!is.null(sig) && nrow(sig) > 0) {
 
 ```{r, eval = identical(scope, "contrast"), echo=FALSE, results='asis'}
 cat("\n# Sensitivities\n\n")
+cat(sprintf("`spearman_log2fc` is a rank correlation and does not see a constant shift; check `median_delta_log2fc` (warn above |%s|) and the `n_sig_*` columns.\n\n", thr_val("concordance_delta_warn")))
 conc <- read_tsv(ddir("de", "concordance.tsv"))
 if (!is.null(conc)) {
   show_dt(conc[contrast_id == cid], sprintf("%s: main vs each sensitivity", cid))

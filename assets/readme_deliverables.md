@@ -38,6 +38,13 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
   (`padj < alpha` and `|log2FC_shrunk| > lfc_flag`), `norm_counts_top.tsv`
   (per-sample normalised counts of the top DE miRNAs) and
   `plots/{pca,volcano,norm_counts_top}.{pdf,png}`.
+- `de/de_summary.tsv` and `de/concordance.tsv` — `de_summary.tsv` counts the
+  significant set per contrast and run (main + sensitivities). In
+  `concordance.tsv`, `spearman_log2fc` is a rank correlation and is blind to a
+  constant shift; `median_delta_log2fc` (sensitivity - main) and `slope_log2fc`
+  expose that shift, and `n_sig_main_only` / `n_sig_sens_only` / `n_sig_discordant`
+  show how the significant set moves. A `|median_delta_log2fc|` above
+  `concordance_delta_warn` is flagged in the report.
 - `de/contrast_comparison/` — cross-contrast Venn/UpSet (`plots/`) and
   membership tables (`tables/contrast_count_<combined|up|down>.tsv`).
 - `reports/` — `global_smrna_report.html` (run). Self-contained.
@@ -72,7 +79,7 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
   (Welch t on the 5'-shift logit), `de_isomir/<contrast_id>/` and
   `isomir_fraction_stacked_bar.{pdf,png}`.
 - `functional/` — optional (`run_functional`): `targets.tsv` (validated
-  miRTarBase targets of the significant miRNAs, per contrast and direction),
+  miRTarBase targets of the significant miRNAs, per contrast and miRNA direction),
   `targets_per_mirna.tsv` (targets contributed by each significant miRNA),
   `functional_summary.tsv`, `unmatched_mirnas.tsv` (significant miRNAs with no
   target, split into `not_in_mirtarbase` vs `no_target_at_evidence`),
@@ -213,10 +220,11 @@ columns as the miRNA `de_*.tsv`, one row per merged annotated feature.
 
 ## Column dictionary — optional tables
 
-`functional/functional_summary.tsv`: `contrast_id, direction,
+`functional/functional_summary.tsv`: `contrast_id, miRNA_direction,
 n_sig_mirnas_total, n_sig_mirnas_targeted, n_target_genes, n_go_terms_tested,
 n_go_terms_sig, top_term, top_padjust, top_mirnas, status` — one row per contrast
-and direction. `n_go_terms_sig` counts terms with `p.adjust < alpha` (not every
+and miRNA direction (`miRNA_direction` is the direction of the miRNA, not of the
+target genes). `n_go_terms_sig` counts terms with `p.adjust < alpha` (not every
 tested term). Enrichment runs only when `n_sig_mirnas_targeted >= min_sig_mirnas`
 and `n_target_genes >= min_target_genes`; otherwise `status` records the reason
 and only the target table is written. Targets use miRTarBase evidence

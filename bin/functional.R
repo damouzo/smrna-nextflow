@@ -152,7 +152,9 @@ for (cid in cids) {
     setorder(tg, direction, mirna, entrez_id)
     targets_all[[length(targets_all) + 1]] <- tg
   }
-  fwrite(tg, file.path(cid_dir, "targets.tsv"), sep = "\t", quote = FALSE, na = "")
+  tg_out <- copy(tg)
+  if ("direction" %in% names(tg_out)) setnames(tg_out, "direction", "miRNA_direction")
+  fwrite(tg_out, file.path(cid_dir, "targets.tsv"), sep = "\t", quote = FALSE, na = "")
 
   for (dir in c("up", "down")) {
     sig_dir <- unique(sig[direction == dir, mirna])
@@ -224,13 +226,15 @@ for (cid in cids) {
 dir.create("deliverables/functional", recursive = TRUE, showWarnings = FALSE)
 
 targets <- if (length(targets_all) > 0) rbindlist(targets_all) else
-  data.table(contrast_id = character(), mirna = character(), direction = character(),
+  data.table(contrast_id = character(), mirna = character(), miRNA_direction = character(),
              target_gene = character(), entrez_id = character())
+if ("direction" %in% names(targets)) setnames(targets, "direction", "miRNA_direction")
 fwrite(targets, "deliverables/functional/targets.tsv", sep = "\t", quote = FALSE, na = "")
 
 per_mirna <- if (length(per_mirna_all) > 0) rbindlist(per_mirna_all) else
-  data.table(contrast_id = character(), direction = character(), mirna = character(),
+  data.table(contrast_id = character(), miRNA_direction = character(), mirna = character(),
              n_targets = integer(), targets = character())
+if ("direction" %in% names(per_mirna)) setnames(per_mirna, "direction", "miRNA_direction")
 fwrite(per_mirna, "deliverables/functional/targets_per_mirna.tsv", sep = "\t", quote = FALSE, na = "")
 
 unmatched <- if (length(unmatched_all) > 0) rbindlist(unmatched_all) else
@@ -239,11 +243,12 @@ setorder(unmatched, contrast_id, reason, mirna)
 fwrite(unmatched, "deliverables/functional/unmatched_mirnas.tsv", sep = "\t", quote = FALSE, na = "")
 
 functional_summary <- if (length(summary_rows) > 0) rbindlist(summary_rows) else
-  data.table(contrast_id = character(), direction = character(), n_sig_mirnas_total = integer(),
+  data.table(contrast_id = character(), miRNA_direction = character(), n_sig_mirnas_total = integer(),
              n_sig_mirnas_targeted = integer(), n_target_genes = integer(),
              n_go_terms_tested = integer(), n_go_terms_sig = integer(), top_term = character(),
              top_padjust = numeric(), top_mirnas = character(), status = character())
-setorder(functional_summary, contrast_id, direction)
+if ("direction" %in% names(functional_summary)) setnames(functional_summary, "direction", "miRNA_direction")
+setorder(functional_summary, contrast_id, miRNA_direction)
 fwrite(functional_summary, "deliverables/functional/functional_summary.tsv", sep = "\t", quote = FALSE, na = "")
 
 if (length(fig_rows) > 0) {
@@ -253,12 +258,12 @@ if (length(fig_rows) > 0) {
   for (cid in unique(fr$contrast_id)) {
     sub <- fr[contrast_id == cid]
     sub[, direction := factor(direction, levels = c("up", "down"))]
-    sub[, label := sprintf("%s (%s)", term, direction)]
+    sub[, label := sprintf("%s (targets of %s miRNAs)", term, direction)]
     sub[, label := factor(label, levels = rev(unique(label[order(direction, p_adjust)])))]
     p <- ggplot(sub, aes(-log10(p_adjust), label, fill = direction)) +
       geom_col() +
       scale_fill_manual(values = c(up = "#d73027", down = "#4575b4")) +
-      labs(x = "-log10(p.adjust)", y = NULL, fill = "direction",
+      labs(x = "-log10(p.adjust)", y = NULL, fill = "miRNA_direction",
            title = sprintf("Top GO BP terms - %s", cid)) +
       theme_bw()
     ggsave(file.path("deliverables/functional", paste0("ora_top_terms_", cid, ".pdf")),

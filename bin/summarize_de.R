@@ -11,6 +11,8 @@ suppressPackageStartupMessages({
 option_list <- list(
   make_option("--outdir", type = "character", help = "pipeline outdir [required]"),
   make_option("--alpha", type = "double", help = "FDR threshold [required]"),
+  make_option("--delta_warn", type = "double",
+              help = "warn when |median dlog2FC| (run_b - run_a) exceeds this [required]"),
   make_option("--expected_runs", type = "character",
               default = "main,sens_condition,sens_mature,sens_no_qc_flagged,sens_total_norm",
               help = "comma-separated sensitivity run names; any other raw/deseq2/sens_* is an error")
@@ -18,7 +20,7 @@ option_list <- list(
 opt <- parse_args(OptionParser(option_list = option_list,
                                description = "Summarize DE runs and concordance."))
 
-for (a in c("outdir", "alpha")) {
+for (a in c("outdir", "alpha", "delta_warn")) {
   if (is.null(opt[[a]])) stop(sprintf("Missing required argument --%s. Run with --help.", a), call. = FALSE)
 }
 if (is.null(opt$expected_runs) || !nzchar(opt$expected_runs)) {
@@ -106,21 +108,51 @@ for (cid in main_cids) {
                s[, .(mirna, lfc_sens = log2FC_shrunk, padj_sens = padj)],
                by = "mirna")
     ok <- !is.na(j$lfc_main) & !is.na(j$lfc_sens)
-    rho <- if (sum(ok) >= 3) stats::cor(j$lfc_main[ok], j$lfc_sens[ok], method = "spearman") else NA_real_
+    # A rank correlation is blind to a constant shift, so it stays near 1 when a
+    # normalisation change moves every log2FC. The median delta (run_b - run_a)
+    # and the slope expose that; the n_sig_* columns show how the significant set
+    # moves (shared / main-only / sens-only / opposite sign).
+    rho    <- if (sum(ok) >= 3) stats::cor(j$lfc_main[ok], j$lfc_sens[ok], method = "spearman") else NA_real_
+    slope  <- if (sum(ok) >= 3) unname(stats::coef(stats::lm(j$lfc_sens[ok] ~ j$lfc_main[ok]))[2]) else NA_real_
+    med_d  <- if (sum(ok) >= 1) stats::median(j$lfc_sens[ok] - j$lfc_main[ok]) else NA_real_
+    sig_main <- !is.na(j$padj_main) & j$padj_main < alpha
+    sig_sens <- !is.na(j$padj_sens) & j$padj_sens < alpha
+    shared   <- sig_main & sig_sens & ok
     conc_rows[[length(conc_rows) + 1]] <- data.table(
-      contrast_id    = cid,
-      run_a          = "main",
-      run_b          = run,
-      n_common       = sum(ok),
-      spearman_log2fc = rho,
-      n_sig_shared   = sum(!is.na(j$padj_main) & j$padj_main < alpha &
-                             !is.na(j$padj_sens) & j$padj_sens < alpha)
+      contrast_id         = cid,
+      run_a               = "main",
+      run_b               = run,
+      n_common            = sum(ok),
+      spearman_log2fc     = rho,
+      median_delta_log2fc = med_d,
+      slope_log2fc        = slope,
+      n_sig_shared        = sum(sig_main & sig_sens),
+      n_sig_main_only     = sum(sig_main & !sig_sens),
+      n_sig_sens_only     = sum(!sig_main & sig_sens),
+      n_sig_discordant    = sum(shared & ((j$lfc_main > 0) != (j$lfc_sens > 0)))
     )
   }
 }
 concordance <- if (length(conc_rows) > 0) rbindlist(conc_rows) else
   data.table(contrast_id = character(), run_a = character(), run_b = character(),
-             n_common = integer(), spearman_log2fc = numeric(), n_sig_shared = integer())
+             n_common = integer(), spearman_log2fc = numeric(),
+             median_delta_log2fc = numeric(), slope_log2fc = numeric(),
+             n_sig_shared = integer(), n_sig_main_only = integer(),
+             n_sig_sens_only = integer(), n_sig_discordant = integer())
+
+# Warn (do not fail): a large shift means the sensitivity changes the result, not
+# just the ranking. The report shows the same flag.
+if (nrow(concordance) > 0) {
+  big <- concordance[!is.na(median_delta_log2fc) & abs(median_delta_log2fc) > opt$delta_warn]
+  if (nrow(big) > 0) {
+    warning(sprintf(paste0("concordance: %d row(s) with |median dlog2FC| > %s: %s\n",
+                           "  a normalisation change moves the log2FC, so read past the Spearman value."),
+                    nrow(big), opt$delta_warn,
+                    paste(sprintf("%s %s (%.2f)", big$contrast_id, big$run_b, big$median_delta_log2fc),
+                          collapse = "; ")),
+            call. = FALSE)
+  }
+}
 
 # ------------------------------------------------------------------------
 # deseq2_fit_summary.tsv — join the per-group fit summaries written by deseq2_group.R

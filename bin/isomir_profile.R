@@ -198,7 +198,9 @@ ol[, category := factor(category, levels = c("canonical", "shift_5p", "shift_3p"
 
 # per sample
 p <- ggplot(ol, aes(factor(sample_id, levels = sort(unique(sample_id))), frac, fill = category)) +
-  geom_col() + coord_flip() + labs(x = NULL, y = "fraction of reads", fill = NULL) + theme_bw()
+  geom_col(position = position_dodge()) + coord_flip() +
+  labs(x = NULL, y = "fraction of reads", fill = NULL,
+       title = "Fraction of reads with each modification (non-exclusive)") + theme_bw()
 ggsave("deliverables/isomir/isomir_fraction_stacked_bar.pdf", p, width = 9, height = 10, device = "pdf")
 ggsave("deliverables/isomir/isomir_fraction_stacked_bar.png", p, width = 9, height = 10, dpi = 150)
 
@@ -206,7 +208,9 @@ ggsave("deliverables/isomir/isomir_fraction_stacked_bar.png", p, width = 9, heig
 ol_g <- merge(ol, meta[, .(sample_id, norm_group)], by = "sample_id")
 ol_g <- ol_g[, .(frac = mean(frac)), by = .(norm_group, category)]
 p_g <- ggplot(ol_g, aes(factor(norm_group, levels = sort(unique(norm_group))), frac, fill = category)) +
-  geom_col() + coord_flip() + labs(x = NULL, y = "mean fraction of reads", fill = NULL) + theme_bw()
+  geom_col(position = position_dodge()) + coord_flip() +
+  labs(x = NULL, y = "mean fraction of reads", fill = NULL,
+       title = "Fraction of reads with each modification (non-exclusive)") + theme_bw()
 ggsave("deliverables/isomir/isomir_fraction_stacked_bar_by_group.pdf", p_g, width = 7, height = 6, device = "pdf")
 ggsave("deliverables/isomir/isomir_fraction_stacked_bar_by_group.png", p_g, width = 7, height = 6, dpi = 150)
 
@@ -227,9 +231,10 @@ for (i in seq_len(nrow(con))) {
 if (length(side_rows) > 0) {
   sc <- rbindlist(side_rows)
   sc[, side := factor(side, levels = c("reference", "comparison"))]
-  p_c <- ggplot(sc, aes(side, frac, fill = category)) + geom_col() +
+  p_c <- ggplot(sc, aes(side, frac, fill = category)) + geom_col(position = position_dodge()) +
     facet_wrap(~ contrast_id) +
-    labs(x = NULL, y = "mean fraction of reads", fill = NULL) + theme_bw()
+    labs(x = NULL, y = "mean fraction of reads", fill = NULL,
+         title = "Fraction of reads with each modification (non-exclusive)") + theme_bw()
   ggsave("deliverables/isomir/isomir_fraction_by_contrast.pdf", p_c, width = 12, height = 8, device = "pdf")
   ggsave("deliverables/isomir/isomir_fraction_by_contrast.png", p_c, width = 12, height = 8, dpi = 150)
 }

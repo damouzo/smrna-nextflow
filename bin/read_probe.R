@@ -2,8 +2,15 @@
 # Count reads derived from given probe sequences in the mirtrace collapsed
 # FASTA. Generic: works for shRNA constructs or any sequence of interest. A read
 # counts if it equals a substring of a probe (>= probe_min_len nt) in either
-# orientation; optional 1-mismatch matching. Also dumps the top 'unknown'
-# sequences per sample so unannotated constructs can be spotted without a probe.
+# orientation; optional 1-mismatch matching.
+#
+# Scope: this asks "which reads are contained in a probe", so it needs the read
+# to fit inside the probe. It does NOT count a probe stretch inside a longer read
+# (e.g. a shRNA read longer than the probe or with a 3' T-tail); that is the rule
+# of construct_match.R, and the construct counts in build_counts.R/biotype follow
+# it. Use those tables for construct load; use this module only for the "read
+# contained in a probe" question. Also dumps the top 'unknown' sequences per
+# sample so unannotated constructs can be spotted without a probe.
 
 suppressPackageStartupMessages({
   library(optparse)

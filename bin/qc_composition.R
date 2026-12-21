@@ -70,19 +70,33 @@ if (anyNA(funnel$sample_id)) stop("read_funnel does not cover every qc sample.",
 sid <- as.character(qc$sample_id)
 
 # ------------------------------------------------------------------------
+# Endogenous fraction: mirTrace-passed reads minus construct reads. The three
+# composition flags and their figures use this denominator so a strong construct
+# does not dilute a class fraction; without a construct it equals the mirTrace
+# fraction, so nothing changes. LOW_MIRNA_FRAC already used it (build_counts
+# column); HIGH_TRNA_FRAC / HIGH_RRNA_FRAC now do too.
+# ------------------------------------------------------------------------
+passed      <- as.numeric(funnel$reads_mirtrace_passed)
+construct   <- if ("construct_reads" %in% names(qc)) as.numeric(qc$construct_reads) else rep(0, nrow(qc))
+endog_denom <- pmax(passed - construct, 1)
+endog_pct   <- function(col) pmin(100, as.numeric(qc[[col]]) * passed / endog_denom)
+mirna_frac_used <- if ("mirna_frac_endogenous" %in% names(qc)) qc$mirna_frac_endogenous / 100 else endog_pct("mirtrace_pct_miRNA") / 100
+trna_frac_used  <- endog_pct("mirtrace_pct_tRNA") / 100
+rrna_frac_used  <- endog_pct("mirtrace_pct_rRNA") / 100
+
+# ------------------------------------------------------------------------
 # Flags
 # ------------------------------------------------------------------------
 # QC flags drive qc_flagged_samples.txt (and therefore sens_no_qc_flagged).
 # Annotation flags are informational: they are written to qc_flags.tsv and
-# qa_report.tsv, but never to qc_flagged_samples.txt. LOW_MIRNA_FRAC uses the
-# endogenous denominator when the construct is known, so it measures real miRNA
-# loss rather than dilution by the shRNA.
-mirna_frac_used <- if ("mirna_frac_endogenous" %in% names(qc)) qc$mirna_frac_endogenous / 100 else qc$mirtrace_pct_miRNA / 100
+# qa_report.tsv, but never to qc_flagged_samples.txt. The three composition flags
+# use the endogenous denominator so they measure real class loss rather than
+# dilution by the shRNA.
 qc_flag_specs <- list(
   LOW_MIRNA_FRAC = list(value = mirna_frac_used, threshold = opt$qc_min_mirna_frac, lower = TRUE),
-  HIGH_TRNA_FRAC = list(value = qc$mirtrace_pct_tRNA  / 100, threshold = opt$qc_max_trna_frac,  lower = FALSE),
-  HIGH_RRNA_FRAC = list(value = qc$mirtrace_pct_rRNA  / 100, threshold = opt$qc_max_rrna_frac,  lower = FALSE),
-  LOW_DEPTH      = list(value = qc$mirna_reads_mirtop,       threshold = opt$qc_min_mirna_reads, lower = TRUE)
+  HIGH_TRNA_FRAC = list(value = trna_frac_used,  threshold = opt$qc_max_trna_frac,  lower = FALSE),
+  HIGH_RRNA_FRAC = list(value = rrna_frac_used,  threshold = opt$qc_max_rrna_frac,  lower = FALSE),
+  LOW_DEPTH      = list(value = qc$mirna_reads_mirtop, threshold = opt$qc_min_mirna_reads, lower = TRUE)
 )
 qc_flag_rows <- rbindlist(lapply(names(qc_flag_specs), function(f) {
   s <- qc_flag_specs[[f]]
@@ -227,10 +241,21 @@ save_plot <- function(plot, stem, width, height, dpi = 150) {
 
 CAT_PAL <- corona_pal(categories)
 
-ov <- melt(qc, id.vars = "sample_id",
+# Overview bars: endogenous fraction for the flagged classes (miRNA/tRNA/rRNA),
+# raw mirTrace for the rest, so each bar matches the flag that labels it.
+qc_plot <- copy(qc)
+qc_plot[, `:=`(mirtrace_pct_miRNA = mirna_frac_used * 100,
+               mirtrace_pct_tRNA  = trna_frac_used  * 100,
+               mirtrace_pct_rRNA  = rrna_frac_used  * 100)]
+ov <- melt(qc_plot, id.vars = "sample_id",
            measure.vars = c("mirtrace_pct_miRNA", "mirtrace_pct_tRNA", "mirtrace_pct_rRNA",
                             "mirtrace_pct_unknown", "mirna_reads_mirtop"))
 ov[, qc_flagged := sample_id %in% qc_flagged]
+ov_label <- c(mirtrace_pct_miRNA = "miRNA percent (endogenous denominator)",
+              mirtrace_pct_tRNA = "tRNA percent (endogenous denominator)",
+              mirtrace_pct_rRNA = "rRNA percent (endogenous denominator)",
+              mirtrace_pct_unknown = "unknown percent (mirTrace denominator)",
+              mirna_reads_mirtop = "miRNA reads (mirtop)")
 
 # All flag codes per sample, comma-separated (e.g. "LM,LD"). QC-flagged samples
 # get a red label with every code they carry; annotation-only samples get a
@@ -254,7 +279,7 @@ ov_plots <- lapply(unique(as.character(ov$variable)), function(v) {
     coord_flip() +
     scale_fill_manual(values = c(`FALSE` = "grey60", `TRUE` = "firebrick")) +
     scale_y_continuous(expand = expansion(mult = c(0.02, 0.12))) +
-    labs(x = NULL, y = NULL, fill = "QC flagged", title = v) +
+    labs(x = NULL, y = NULL, fill = "QC flagged", title = unname(ov_label[as.character(v)])) +
     theme_bw()
 })
 names(ov_plots) <- unique(as.character(ov$variable))
@@ -300,7 +325,7 @@ p_stack_group_cnt <- ggplot(comp_group_cnt, aes(norm_group, value, fill = catego
 # black labels are annotation flags on samples without a QC flag.
 qc_frac <- data.table(
   sample_id = sid,
-  pct       = as.numeric(qc$mirtrace_pct_miRNA),
+  pct       = mirna_frac_used * 100,
   qc_flagged = sid %in% qc_flagged
 )
 qc_frac[, label_qc  := ifelse(sample_id %in% qc_samples, unname(label_map[as.character(sample_id)]), NA_character_)]
@@ -315,8 +340,8 @@ p_frac <- ggplot(qc_frac, aes(sample_id, pct, colour = qc_flagged)) +
             vjust = -0.8, size = 3, colour = "black") +
   coord_flip() +
   scale_colour_manual(values = c(`FALSE` = "grey40", `TRUE` = "firebrick")) +
-  labs(x = NULL, y = "% miRNA (mirTrace)", colour = "QC flagged",
-       caption = "dashed: LOW_MIRNA_FRAC threshold; red dots = QC flagged; black labels = annotation flags") +
+  labs(x = NULL, y = "% miRNA (endogenous)", colour = "QC flagged",
+       caption = "dashed: LOW_MIRNA_FRAC threshold on the endogenous fraction; red dots = QC flagged; black labels = annotation flags") +
   theme_bw()
 
 # ------------------------------------------------------------------------

@@ -149,6 +149,7 @@ process SUMMARIZE_DE {
     val done
     val outdir
     val alpha
+    val delta_warn
     val expected_runs
 
     output:
@@ -163,6 +164,7 @@ process SUMMARIZE_DE {
     Rscript ${sum_script} \\
         --outdir ${outdir} \\
         --alpha ${alpha} \\
+        --delta_warn ${delta_warn} \\
         --expected_runs ${expected_runs}
     """
 }

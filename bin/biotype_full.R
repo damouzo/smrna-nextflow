@@ -1034,11 +1034,15 @@ if (nrow(comp_delta) > 0) {
   wf <- copy(comp_delta)
   wf[, category := factor(category, levels = intersect(class_order, unique(category)))]
   wf_levs <- levels(wf$category)
+  # Each panel keeps its own delta scale (free_x); the strip says the contrast and
+  # its max |delta| so a small panel is not read as a big one.
+  wf[, max_abs := max(abs(delta_pp), na.rm = TRUE), by = contrast_id]
+  wf[, panel := sprintf("%s\nmax |delta| = %.1f pp (free x-scale)", contrast_id, max_abs)]
   p_wf <- ggplot(wf, aes(category, delta_pp, fill = category)) +
     geom_col() +
     geom_hline(yintercept = 0, colour = "grey30", linewidth = 0.3) +
     coord_flip() +
-    facet_wrap(~ contrast_id, scales = "free_x") +
+    facet_wrap(~ panel, scales = "free_x") +
     scale_fill_manual(values = CLASS_PAL[wf_levs], guide = "none") +
     labs(x = NULL, y = "delta (percentage points, comparison group - reference group)") +
     theme_bw()

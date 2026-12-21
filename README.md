@@ -58,7 +58,7 @@ treated_vs_control,condition,control,treated,groupA
 | `isomir_min_reads` | 500 | isomiR module: min weighted reads per miRNA/sample to profile it |
 | `min_sig_mirnas` | 5 | functional module: min significant miRNAs per direction to run GO enrichment |
 | `probe_sequences`, `probe_file`, `probe_mismatches`, `probe_min_frac` | null, null, 1, 0.8 | construct reads: sequences to look up in the collapsed FASTA; the match needs a stretch of at least `probe_min_frac` of the probe length in either orientation with at most `probe_mismatches` substitutions |
-| `probe_min_len` | 18 | READ_PROBES only: minimum probe substring length in the collapsed FASTA |
+| `probe_min_len` | 18 | READ_PROBES only: minimum probe substring length in the collapsed FASTA. READ_PROBES asks "which reads are contained in a probe"; it does not count a probe stretch inside a longer read (that is the `construct` counts in `qc/construct_by_probe.tsv`, which use `probe_min_frac`) |
 | `probe_top_unknown_n` | 0 | read probes: also dump the top N `unknown` sequences per sample |
 
 All defaults live in `nextflow.config`.
@@ -148,3 +148,7 @@ results/
 ```
 
 Each contrast ships `de_master.tsv` (everything tested), `de_significant.tsv` (`padj < alpha`) and `de_significant_lfc1.tsv` (`padj < alpha` and `|log2FC_shrunk| > lfc_flag`). Sensitivity runs (`sens_condition`, `sens_mature`, `sens_no_qc_flagged`, `sens_total_norm`) and intermediate objects stay in `raw/`.
+
+## Reusing the output directory
+
+Use a **clean `outdir` per run**. The downstream steps discover contrasts and groups by listing directories under `deliverables/` (and read `run_info/contrasts_validated.csv` only for the report). Launching into a dirty `outdir` with `-resume` after editing `contrasts.csv` or renaming a group can leave stale `<contrast>/` or group directories that then enter the summary, contrast comparison, functional enrichment and report. Starting from an empty `outdir` avoids this.

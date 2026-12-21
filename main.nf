@@ -59,6 +59,7 @@ workflow {
                     'qc_max_trna_frac', 'qc_max_rrna_frac', 'qc_min_mirna_reads',
                     'qc_max_dominant_frac', 'qc_max_adapter_frac', 'qc_max_construct_frac',
                     'min_cpm', 'min_total_count', 'alpha',
+                    'concordance_delta_warn',
                     'lfc_flag', 'venn_max', 'shrink_type', 'n_top_var', 'isomir_min_reads',
                     'min_sig_mirnas', 'mirtarbase_evidence', 'min_target_genes', 'seed',
                     'trim3p', 'bowtie_mismatches',
@@ -189,6 +190,7 @@ workflow {
         DESEQ2_GROUP.out.done.collect(),
         params.outdir,
         params.alpha,
+        params.concordance_delta_warn,
         de_expected_runs
     )
 
