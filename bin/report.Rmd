@@ -307,15 +307,25 @@ cat("\n# Composition\n\n")
 if (!dir.exists(bio_dir)) {
   cat("_(biotype module not run)_\n\n")
 } else {
-  cat("Composition of each sample (and group mean) by RNA class from the biotype module, shown as percent or read counts in stacked bars. Percent views scale the selected read universe to 100 %: `endogenous` (every read except those matching a declared construct; identical to `all` when no construct is configured), `all` (every read) and `annotated` (only reads assigned to an annotated RNA class). Count views show the same classes as read counts, so bar height is that universe's total. `mapped_unannotated`, `multimap_gt_max` and `unmapped` appear in `endogenous` and `all`; `construct` appears in `all` only.\n\n")
-  cat(sprintf("**Annotation.** Unique QC-passed sequences (collapsed reads, weighted by abundance) are aligned end-to-end to %s with bowtie1 (&le; %s mismatches, no indels, `trim3p = %s` nt). Sequences with more than %s alignments are reported as `multimap_gt_max`. An alignment is assigned to an RNA class when it overlaps an interval of that class on the same strand over &ge; %s of the read (bedtools). Intervals come from RNAcentral ncRNA (circRNA and piRNA excluded) plus `protein_coding` and `lncRNA` from Ensembl, deduplicated and merged within each class, so at this overlap an alignment hits at most one interval per class. An alignment overlapping several classes goes to the highest in the cascade %s, and a sequence with N alignments contributes 1/N per alignment. Sequences without alignment, or overlapping no annotated class, are reported as `unmapped` and `mapped_unannotated`. Sequences matching a declared construct are removed from the genome-derived classes and reported as `construct`. The `miRNA` class here is assigned by overlap; miRNA quantification for differential expression uses mirtop (release pinned by path, see the Appendix audit) and is independent of this annotation.\n\n",
-              basename(par_val("genome_fasta")), thr_val("bowtie_mismatches"), thr_val("trim3p"),
-              thr_val("bowtie_max_hits"), thr_val("min_overlap_frac"), par_val("biotype_priority")))
+  cat("Composition of each sample (and group mean) by RNA class from the biotype module, shown as percent or read counts in stacked bars. Percent views scale one of three read sets to 100 %: `endogenous` (every read except those matching a declared construct, such as the shRNA probes; identical to `all` when no construct is configured), `all` (every read) and `annotated` (only reads assigned to a known RNA class). Count views show the same classes as read counts, so bar height is that set's total. `construct` appears only in `all`; `mapped_unannotated`, `multimap_gt_max` and `unmapped` appear in `endogenous` and `all`.\n\n")
+
+  cat("**How reads are classified.** The unit is the unique QC-passed sequence (collapsed reads, weighted by abundance). Sequences matching a declared construct (the shRNA probes) are identified first and reported as `construct`; they are kept out of all the steps below. The rest go through the following steps in this order.\n\n")
+
+  cat("1. **miRNA pre-pass.** Sequences that mirtop assigns to a mature miRNA, the same set the differential expression uses, are counted as `miRNA` and removed from the later steps. With the pre-pass off, `miRNA` instead comes from the RNAcentral annotation in step 3, where it ranks first.\n\n")
+
   trna_fa <- par_val("trna_fasta", "")
   if (nzchar(trna_fa) && trna_fa != "NA") {
-    cat(sprintf("**tRNA pre-pass.** Reads are first aligned to the tRNA transcriptome `%s` with `bowtie --norc -a` (same-strand only, all copies reported and split 1/k) and `trim3p = %s`; reads that align there are counted as `tRNA` and removed from the genome pass, so reads spanning a tRNA splice junction, carrying processed ends or including the 3' CCA (which do not map contiguously on the genome) are not lost to `unmapped`. The 3' CCA is appended to the reference when `trna_add_cca = %s`. tRNA features from this pass are named `gtRNAdb|...`, distinct from the RNAcentral ids of the genome pass, so the per-class tRNA table can mix both nomenclatures.\n\n",
-                basename(trna_fa), thr_val("trna_trim3p"), thr_val("trna_add_cca")))
+    cat(sprintf("2. **tRNA pre-pass.** The remaining sequences are aligned to the mature tRNA transcriptome `%s` (same strand, `--norc`; all copies reported `-a` and split 1/k; &le; %s mismatch; `trim3p = %s`; the 3' CCA is appended when `trna_add_cca = %s`). Those that align are counted as `tRNA` and removed from the genome pass, so tRNA reads that do not map contiguously to the genome (splice junctions, processed ends, the 3' CCA) are not lost as `unmapped`. Their features are named `gtRNAdb|...`, distinct from the RNAcentral ids of the genome pass, so the per-class tRNA table can mix both nomenclatures.\n\n",
+                basename(trna_fa), thr_val("bowtie_mismatches"), thr_val("trna_trim3p"), thr_val("trna_add_cca")))
+  } else {
+    cat("2. **tRNA pre-pass.** Not configured (`trna_fasta` empty).\n\n")
   }
+
+  cat(sprintf("3. **Genome pass.** The rest are aligned end-to-end to %s with bowtie1 (&le; %s mismatches, no indels, `trim3p = %s` nt). A sequence with more than %s alignments is `multimap_gt_max`; one with no alignment is `unmapped`. Each alignment takes the class of an annotated interval on the same strand that covers &ge; %s of the read (bedtools); if it overlaps several classes, the highest in the priority order `%s` wins (with the miRNA pre-pass no genome locus carries the `miRNA` class, so the effective order starts at `tRNA`). Alignments that overlap no annotated class are `mapped_unannotated`. A sequence with N alignments contributes 1/N to each. Intervals come from RNAcentral ncRNA (circRNA and piRNA excluded) plus `lncRNA` and `protein_coding` from Ensembl, deduplicated and merged within each class.\n\n",
+              basename(par_val("genome_fasta")), thr_val("bowtie_mismatches"), thr_val("trim3p"),
+              thr_val("bowtie_max_hits"), thr_val("min_overlap_frac"), par_val("biotype_priority")))
+
+  cat("**Notes.** `putative_miRNA` holds loci that RNAcentral labels miRNA but that have no miRBase support and are not claimed by mirtop; it ranks below the specific ncRNA classes, so a read over both a doubtful miRNA entry and a better-supported class (e.g. an Rfam Y RNA) is counted in the latter. Read it as \"unconfirmed\", not as miRNA. miRNA quantification for differential expression uses mirtop (release pinned by path, see the Appendix audit) and is independent of this annotation.\n\n")
   # Composition tables: percent per sample in the three denominators, plus the
   # small per-contrast delta table in the three denominators.
   open_details("Composition tables")
@@ -345,7 +355,7 @@ if (!dir.exists(bio_dir)) {
   pt <- read_tsv(file.path(bio_dir, "composition_proportion_test.tsv"))
   if (!is.null(pt) && nrow(pt) > 0) {
     cat("\n## Composition proportion test\n\n")
-    cat("**Exploratory.** Per class and contrast, whether the share of the class in the endogenous composition differs between conditions. The fraction is tested on the logit scale (class vs the rest of the pool): `logit ~ batch + condition` when the contrast carries a block, otherwise a Welch t-test (`test` column records which was used). `p_adj` is BH-adjusted across classes within a contrast. `mean_reads_*` and `mean_total_*` are the absolute class reads and the endogenous total, so a delta can be read against depth. The composition is relative and the replicate number is small, so read this as indicative and together with the delta table above.\n\n")
+    cat("**Exploratory.** Per class and contrast, whether the share of the class in the endogenous composition differs between conditions. The fraction is tested on the logit scale (class vs the rest of the pool): `logit ~ batch + condition` when the contrast carries a block, otherwise a Welch t-test (`test` column records which was used). `p_adj` is BH-adjusted across classes within a contrast. `mean_reads_*` and `mean_total_*` are the absolute class reads and the endogenous total, so a delta can be read against depth. In the cell-line groups (6 samples: three experiments plus condition) the model has only **2 residual degrees of freedom**, so the p-values are at best orienting and a non-significant result does not show absence of effect — check whether the sign repeats across the three experiments. The composition is relative and the replicate number is small, so read this as indicative and together with the delta table above.\n\n")
     show_dt(pt, "Composition proportion test (endogenous view)", search = TRUE)
   }
 
@@ -431,7 +441,7 @@ if (dir.exists(bio_de_dir)) {
   }
   if (length(parts) > 0) {
     cat("\n## Per-class DE\n\n")
-    cat("**Exploratory.** Identifiers are RNAcentral ids (`URS...`); `chr`, `start`, `end` and `strand` locate the merged locus for manual lookup. tRNA/rRNA differences track sample composition, not necessarily biology.\n\n")
+    cat("**Exploratory.** Identifiers are RNAcentral ids (`URS...`); `chr`, `start`, `end` and `strand` locate the merged locus for manual lookup. tRNA/rRNA differences track sample composition, not necessarily biology. Rows are per **locus**: a multi-copy feature (one RNAcentral id at several genomic loci) appears once per locus with identical statistics, so counting rows overstates the number of significant features — deduplicate by feature id before quoting a count.\n\n")
     show_dt(rbindlist(parts, fill = TRUE), "Significant features per class and contrast (padj < alpha)",
             search = TRUE, col_filter = TRUE)
   } else {
@@ -603,6 +613,10 @@ if (!is.null(qc_table) && "construct_frac" %in% names(qc_table) && any(qc_table$
 cat("- Reads are fragments of the parent RNA (tRNA/rRNA/snoRNA/snRNA), not the whole molecule; relative abundance is not comparable between classes.\n")
 cat("- Conventional small-RNA libraries detect modified RNAs poorly, notably tRNA-derived fragments (a modification-driven mismatch/loss can drop the read).\n")
 cat("- DE by class, isomiRs and functional enrichment are exploratory; identifiers and terms are not curated for a wet-lab decision.\n")
+cat("- `putative_miRNA` is a catch-all of loci that RNAcentral labels miRNA without miRBase support; read it as \"unconfirmed\", not as miRNA.\n")
+cat("- A construct (shRNA) probe whose sequence is not yet confirmed by the wet lab is provisional; a specific but low-abundance control probe (about 0.5 million reads per sample here) changes the composition denominators little.\n")
+cat("- Composition is relative: a gain in one class shows as a loss in the others, so a class percentage can fall without the molecules falling; for miRNA, use the DE.\n")
+cat("- The per-class proportion test in the cell-line groups has only 2 residual degrees of freedom (6 samples, three experiments + condition); its p-values are at best orienting. Check whether the sign repeats across the three experiments rather than the p-value alone.\n")
 close_details()
 
 open_details("Audit")
