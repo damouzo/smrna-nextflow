@@ -80,6 +80,75 @@ process FUNCTIONAL {
 }
 
 /*
+ * miRNA-target concordance with bulk RNA-seq DE (target_concordance.R,
+ * params.bulk_dge).
+ * Reads the published de_master tables and the validated target map written by
+ * the functional module, and cross-checks each contrast against its bulk DE
+ * table. Gated by params.bulk_dge; reads the published outdir.
+ */
+
+process TARGET_CONCORDANCE {
+
+    tag "target concordance"
+    label 'process_medium'
+
+    publishDir "${params.outdir}", mode: 'copy', pattern: 'deliverables/functional/**'
+
+    when:
+    params.bulk_dge
+
+    input:
+    val  done
+    path bulk_files
+    path bulk_samplesheet
+    path concordance_script
+    val  outdir
+    val  bulk_map_json
+    val  species
+    val  min_basemean
+    val  min_mirnas
+    val  min_targets
+    val  mirna_threshold
+    val  alpha
+    val  lfc_flag
+    val  col_gene_id
+    val  col_gene_name
+    val  col_basemean
+    val  col_log2fc
+    val  col_lfcse
+    val  col_padj
+    val  seed
+
+    output:
+    path 'deliverables/functional/bulk_*.tsv',              emit: tables,  arity: '0..*'
+    path 'deliverables/functional/bulk_target_*.{pdf,png}', emit: figures, arity: '0..*'
+
+    script:
+    def bulk_ss = bulk_samplesheet ? "--bulk_samplesheet ${bulk_samplesheet}" : ""
+    """
+    Rscript ${concordance_script} \\
+        --outdir ${outdir} \\
+        --target_map ${outdir}/deliverables/functional/mirtarbase_targets.tsv \\
+        --bulk_map '${bulk_map_json}' \\
+        ${bulk_ss} \\
+        --species ${species} \\
+        --min_basemean ${min_basemean} \\
+        --min_mirnas ${min_mirnas} \\
+        --min_targets ${min_targets} \\
+        --mirna_threshold ${mirna_threshold} \\
+        --alpha ${alpha} \\
+        --lfc_flag ${lfc_flag} \\
+        --col_gene_id ${col_gene_id} \\
+        --col_gene_name ${col_gene_name} \\
+        --col_basemean ${col_basemean} \\
+        --col_log2fc ${col_log2fc} \\
+        --col_lfcse ${col_lfcse} \\
+        --col_padj ${col_padj} \\
+        --seed ${seed}
+    """
+}
+
+/*
  * isomiR profile (isomir_profile.R, run_isomir).
  * Requires reads with a clean 3' end.
  */

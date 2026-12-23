@@ -15,9 +15,11 @@ include { QC_COMPOSITION } from './modules/analysis.nf'
 include { DESEQ2_GROUP } from './modules/analysis.nf'
 include { SUMMARIZE_DE } from './modules/analysis.nf'
 include { CONTRAST_COMPARISON } from './modules/analysis.nf'
+include { CONTRAST_COMPARISON_CLASS } from './modules/analysis.nf'
 include { REPORT } from './modules/extras.nf'
 include { ISOMIR_PROFILE } from './modules/extras.nf'
 include { FUNCTIONAL } from './modules/extras.nf'
+include { TARGET_CONCORDANCE } from './modules/extras.nf'
 include { BIOTYPE_FULL } from './modules/reads.nf'
 include { READ_PROBES } from './modules/probes.nf'
 
@@ -62,6 +64,7 @@ workflow {
                     'concordance_delta_warn',
                     'lfc_flag', 'venn_max', 'shrink_type', 'n_top_var', 'isomir_min_reads',
                     'min_sig_mirnas', 'mirtarbase_evidence', 'min_target_genes', 'seed',
+                    'bulk_min_basemean', 'min_mirnas', 'min_targets', 'mirna_target_threshold',
                     'trim3p', 'bowtie_mismatches',
                     'bowtie_max_hits', 'min_overlap_frac', 'probe_mismatches',
                     'probe_min_frac', 'probe_min_len', 'probe_top_unknown_n', 'probe_top_hits_n',
@@ -242,6 +245,17 @@ workflow {
             params.probe_mismatches,
             params.probe_min_frac
         )
+        if (params.biotype_run_de) {
+            CONTRAST_COMPARISON_CLASS(
+                file("${projectDir}/bin/contrast_comparison.R"),
+                BIOTYPE_FULL.out.deliverables.collect(),
+                params.outdir,
+                params.venn_max,
+                params.alpha,
+                params.lfc_flag,
+                params.de_classes
+            )
+        }
     }
 
     // ---- isomiR profile (bin/isomir_profile.R) -----------------------------
@@ -285,6 +299,50 @@ workflow {
         )
     }
 
+    // ---- miRNA-target concordance with bulk RNA-seq (bin/target_concordance.R) --
+    // Cross-checks the validated targets of the DE miRNAs against a bulk RNA-seq
+    // DE table per contrast. Needs the functional module (the validated target
+    // map). Reads the published outdir; the bulk tables are staged inputs.
+    if (params.bulk_dge) {
+        if (!params.run_functional) {
+            error("bulk_dge is set but run_functional is false.\n" +
+                  "  Where: params.bulk_dge / params.run_functional\n" +
+                  "  Fix:   the validated target map comes from the functional module; set run_functional = true")
+        }
+        def bulk_map = [:]
+        params.bulk_dge.each { cid, p ->
+            def f = file(p)
+            if (!f.exists()) {
+                error("bulk_dge['${cid}'] not found: ${p}\n" +
+                      "  Where: params.bulk_dge\n" +
+                      "  Fix:   check the path in params.yaml")
+            }
+            bulk_map[cid] = f.name
+        }
+        TARGET_CONCORDANCE(
+            FUNCTIONAL.out.deliverables.collect(),
+            Channel.fromList(params.bulk_dge.values().toList()).map { file(it.toString()) }.collect(),
+            params.bulk_samplesheet ? file(params.bulk_samplesheet) : [],
+            file("${projectDir}/bin/target_concordance.R"),
+            params.outdir,
+            groovy.json.JsonOutput.toJson(bulk_map),
+            params.species,
+            params.bulk_min_basemean,
+            params.min_mirnas,
+            params.min_targets,
+            params.mirna_target_threshold,
+            params.alpha,
+            params.lfc_flag,
+            params.bulk_col_gene_id,
+            params.bulk_col_gene_name,
+            params.bulk_col_basemean,
+            params.bulk_col_log2fc,
+            params.bulk_col_lfcse,
+            params.bulk_col_padj,
+            params.seed
+        )
+    }
+
     // ---- Read probes (bin/read_probe.R) ----------------------------------
     // Counts reads derived from given probe sequences (shRNA constructs, etc.)
     // in the mirtrace collapsed FASTA. Runs when a probe file is given or when
@@ -309,8 +367,10 @@ workflow {
     ch_report_gate = ch_report_gate.mix(SUMMARIZE_DE.out.de_summary.collect())
     ch_report_gate = ch_report_gate.mix(CONTRAST_COMPARISON.out.comparison.collect())
     if (params.run_biotype) ch_report_gate = ch_report_gate.mix(BIOTYPE_FULL.out.deliverables.collect())
+    if (params.run_biotype && params.biotype_run_de) ch_report_gate = ch_report_gate.mix(CONTRAST_COMPARISON_CLASS.out.comparison.collect())
     if (params.run_isomir)  ch_report_gate = ch_report_gate.mix(ISOMIR_PROFILE.out.deliverables.collect())
     if (params.run_functional) ch_report_gate = ch_report_gate.mix(FUNCTIONAL.out.deliverables.collect())
+    if (params.bulk_dge) ch_report_gate = ch_report_gate.mix(TARGET_CONCORDANCE.out.tables.collect())
     if (params.probe_file || params.probe_top_unknown_n > 0) ch_report_gate = ch_report_gate.mix(READ_PROBES.out.deliverables.collect())
     REPORT(
         file("${projectDir}/bin/report.Rmd"),

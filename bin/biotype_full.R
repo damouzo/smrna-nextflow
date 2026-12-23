@@ -28,7 +28,7 @@ option_list <- list(
   make_option("--de_classes", type = "character", help = "comma-separated classes with feature-level DE [required]"),
   make_option("--run_de", type = "logical", default = TRUE, help = "run per-class DE (false = composition only) [default TRUE]"),
   make_option("--run_proportion_test", type = "logical", default = TRUE,
-              help = "per-contrast class-proportion test (false = skip) [default TRUE]"),
+              help = "per-contrast class-proportion test over the three composition views (false = skip) [default TRUE]"),
   make_option("--trna_fasta", type = "character", default = NULL,
               help = "mature/spliced tRNA transcriptome FASTA; when set, reads are aligned to it before the genome [optional]"),
   make_option("--trna_trim3p", type = "integer", default = 0,
@@ -518,8 +518,8 @@ assign_sample <- function(sample, top_seqs = NULL) {
                          .(count = sum(w)), by = .(feature = a_feature, class = a_class)]
       # miRNA loci are exported on their own (per-locus composition counts) even
       # though miRNA is not in de_classes (its DE comes from mirtop). Splitting the
-      # class total into single- vs multi-alignment reads lets a M6-vs-mirtop gap be
-      # traced to multi-mapping reads counted whole here vs mirtop's 1/k split.
+      # class total into single- vs multi-alignment reads lets a biotype-vs-mirtop gap
+      # be traced to multi-mapping reads counted whole here vs mirtop's 1/k split.
       mirna_best <- best[a_class == mirna_class_name & !r_name %in% con_q]
       if (nrow(mirna_best) > 0) {
         mirna_dt <- mirna_best[, .(count = sum(w)),
@@ -705,16 +705,17 @@ comp_by_sample_views <- rbindlist(lapply(view_names, function(v) {
 setnames(comp_by_sample_views, "class", "category")
 
 # ------------------------------------------------------------------------
-# Per-class proportion test (endogenous view). The composition is relative, so
-# the share of a class is tested on the logit scale (class vs the rest of the
-# endogenous pool). When the contrast's samples carry a usable batch (>= 2 levels,
-# not aliased with condition) the effect of condition is estimated from
-# logit ~ batch + condition, so the experiment is blocked; otherwise a Welch
-# t-test on the two groups is used. p-values are BH-adjusted across classes
-# within each contrast. Absolute reads per class and the endogenous total are
-# reported alongside. Exploratory: compositional data and few replicates.
+# Per-class proportion test, one call per composition view. The composition is
+# relative, so the share of a class is tested on the logit scale (class vs the
+# rest of that view's pool). When the contrast's samples carry a usable batch
+# (>= 2 levels, not aliased with condition) the effect of condition is estimated
+# from logit ~ batch + condition, so the experiment is blocked; otherwise a
+# Welch t-test on the two groups is used. Absolute reads per class and the view
+# total are reported alongside. The caller binds the views and BH-adjusts across
+# classes within each contrast and view. Exploratory: compositional data and few
+# replicates.
 # ------------------------------------------------------------------------
-run_proportion_test <- function(cw, counts_wide, denoms) {
+run_proportion_test <- function(cw, counts_wide, denoms, view_name) {
   classes <- setdiff(names(cw), c("sample_id", "condition", "norm_group"))
   eps <- 1e-3
   logit <- function(p) log((p + eps) / (1 - p + eps))
@@ -758,7 +759,7 @@ run_proportion_test <- function(cw, counts_wide, denoms) {
         method <- "welch"
       }
       rows[[length(rows) + 1]] <- data.table(
-        contrast_id = as.character(r$contrast_id), view = "endogenous", category = cl,
+        contrast_id = as.character(r$contrast_id), view = view_name, category = cl,
         n_reference = length(pr), n_comparison = length(pc),
         mean_reference = mean(pr), mean_comparison = mean(pc),
         delta_pp = 100 * (mean(pc) - mean(pr)),
@@ -777,7 +778,6 @@ run_proportion_test <- function(cw, counts_wide, denoms) {
                mean_total_reference = numeric(), mean_total_comparison = numeric(),
                logit_reference = numeric(), logit_comparison = numeric(),
                test = character(), t_stat = numeric(), p_value = numeric())
-  if (nrow(d) > 0) d[, p_adj := stats::p.adjust(p_value, method = "BH"), by = contrast_id]
   d
 }
 
@@ -979,8 +979,38 @@ fwrite(comp_by_sample_views[, .(sample_id, norm_group, condition, view, category
 fwrite(comp_delta_views[, .(contrast_id, view, category, mean_reference, mean_comparison, delta_pp)],
        "deliverables/biotype/composition_delta_3views.tsv", sep = "\t", quote = FALSE, na = "")
 
+# Share of the library each class left out of the annotated view takes. If it
+# differs between groups, an annotated-view delta is partly driven by what is
+# dropped, so the report shows this next to the delta. Denominator = all reads.
+excluded_classes <- intersect(c("construct", "unmapped", "mapped_unannotated", "multimap_gt_max"),
+                              counts_wide$class)
+excl_share <- data.table(sample_id = samples)
+for (cl in excluded_classes) {
+  excl_share[[paste0("pct_", cl)]] <- 100 * as.numeric(counts_m[cl, ]) / pmax(view_denoms$all, 1)
+}
+excl_share[, pct_excluded_from_annotated := rowSums(.SD), .SDcols = paste0("pct_", excluded_classes)]
+excl_share[, pct_annotated := 100 - pct_excluded_from_annotated]
+excl_share <- merge(data.table(sample_id = samples,
+                               condition = as.character(meta$condition),
+                               norm_group = as.character(meta$norm_group)),
+                    excl_share, by = "sample_id")
+setcolorder(excl_share, c("sample_id", "condition", "norm_group", paste0("pct_", excluded_classes),
+                          "pct_excluded_from_annotated", "pct_annotated"))
+excl_share_group <- excl_share[, lapply(.SD, mean), by = norm_group,
+                               .SDcols = setdiff(names(excl_share), c("sample_id", "condition", "norm_group"))]
+fwrite(excl_share, "deliverables/biotype/composition_excluded_share.tsv", sep = "\t", quote = FALSE, na = "")
+fwrite(excl_share_group, "deliverables/biotype/composition_excluded_share_by_group.tsv",
+       sep = "\t", quote = FALSE, na = "")
+
 if (isTRUE(opt$run_proportion_test)) {
-  prop_test <- run_proportion_test(comp_wide, counts_wide, view_denoms$endogenous)
+  prop_test <- rbindlist(lapply(view_names, function(v) {
+    run_proportion_test(comp_wide_views[[v]], counts_wide, view_denoms[[v]], v)
+  }), fill = TRUE)
+  # BH within each contrast and view: the three denominators are alternative
+  # descriptions of the same reads, not independent tests.
+  if (nrow(prop_test) > 0) {
+    prop_test[, p_adj := stats::p.adjust(p_value, method = "BH"), by = .(contrast_id, view)]
+  }
   fwrite(prop_test, "deliverables/biotype/composition_proportion_test.tsv",
          sep = "\t", quote = FALSE, na = "")
   message(sprintf("biotype_full: proportion test rows: %d", nrow(prop_test)))
@@ -1028,10 +1058,14 @@ for (v in view_names) {
 }
 
 # ------------------------------------------------------------------------
-# Composition delta (endogenous view), per-contrast percentage points
+# Composition delta (percentage points, comparison - reference), one figure per
+# denominator. The annotated view is the biology-facing default (technical
+# categories dropped); endogenous and all are kept for QC. Each figure is a
+# recomputation on its own denominator, not a hiding of bars.
 # ------------------------------------------------------------------------
-if (nrow(comp_delta) > 0) {
-  wf <- copy(comp_delta)
+for (v in view_names) {
+  wf <- make_delta(comp_wide_views[[v]])
+  if (nrow(wf) == 0) next
   wf[, category := factor(category, levels = intersect(class_order, unique(category)))]
   wf_levs <- levels(wf$category)
   # Each panel keeps its own delta scale (free_x); the strip says the contrast and
@@ -1046,8 +1080,10 @@ if (nrow(comp_delta) > 0) {
     scale_fill_manual(values = CLASS_PAL[wf_levs], guide = "none") +
     labs(x = NULL, y = "delta (percentage points, comparison group - reference group)") +
     theme_bw()
-  ggsave("deliverables/biotype/composition_delta_waterfall.pdf", p_wf, width = 10, height = 8, device = "pdf")
-  ggsave("deliverables/biotype/composition_delta_waterfall.png", p_wf, width = 10, height = 8, dpi = 150)
+  ggsave(file.path("deliverables/biotype", sprintf("composition_delta_waterfall_%s.pdf", v)),
+         p_wf, width = 10, height = 8, device = "pdf")
+  ggsave(file.path("deliverables/biotype", sprintf("composition_delta_waterfall_%s.png", v)),
+         p_wf, width = 10, height = 8, dpi = 150)
 }
 
 message(sprintf("biotype_full ok: %d classes, %d samples.", nrow(counts_wide), length(samples)))

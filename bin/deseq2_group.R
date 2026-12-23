@@ -475,6 +475,8 @@ for (run_name in names(runs)) {
       volcano <- ggplot(dt, aes(log2FC_shrunk, -log10(padj), color = direction)) +
         geom_point(alpha = 0.6) +
         geom_text_repel(data = lab, aes(label = mirna), size = 2.5, show.legend = FALSE) +
+        scale_color_manual(values = c(up = "#d73027", down = "#4575b4", ns = "grey70"),
+                           breaks = c("up", "down", "ns"), drop = FALSE) +
         labs(x = "log2FC (shrunken)", y = "-log10(padj)", color = NULL) +
         theme_bw()
       ggsave(file.path("deliverables/de", cid, "plots", "volcano.pdf"), volcano, width = 7, height = 6, device = "pdf")

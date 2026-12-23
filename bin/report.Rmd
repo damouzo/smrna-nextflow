@@ -123,6 +123,38 @@ verbatim <- function(lines) {
 # resize so DataTables inside a closed block recompute their column widths.
 open_details  <- function(label) cat(sprintf("<details ontoggle=\"window.dispatchEvent(new Event('resize'))\">\n<summary><b>%s</b></summary>\n\n", label))
 close_details <- function() cat("\n</details>\n\n")
+
+# Nested tabsets for a cross-contrast comparison directory: direction
+# (combined/up/down) -> threshold (padj / padj_lfc1) -> UpSet / Venn / Table.
+render_cc_levels <- function(base_dir, level, venn_ok, alpha, lfc_flag) {
+  h <- function(k) paste(rep("#", k), collapse = "")
+  thr_labels <- list(
+    padj      = sprintf("padj &lt; %s", alpha),
+    padj_lfc1 = sprintf("padj &lt; %s &amp; |log2FC| &ge; %s", alpha, lfc_flag)
+  )
+  for (dname in c("combined", "up", "down")) {
+    cat(sprintf("\n%s %s {.tabset .tabset-pills}\n\n", h(level), dname))
+    for (thr in names(thr_labels)) {
+      cat(sprintf("\n%s %s {.tabset .tabset-pills}\n\n", h(level + 1), thr_labels[[thr]]))
+      vid <- paste(thr, dname, sep = "_")
+      cat(sprintf("\n%s UpSet\n\n", h(level + 2)))
+      img(file.path(base_dir, "plots", "upset", paste0(vid, ".png")))
+      if (venn_ok) {
+        cat(sprintf("\n%s Venn\n\n", h(level + 2)))
+        img(file.path(base_dir, "plots", "venn", paste0(vid, ".png")))
+      }
+      cat(sprintf("\n%s Table\n\n", h(level + 2)))
+      tab <- read_tsv(file.path(base_dir, "tables", paste0("contrast_count_", vid, ".tsv")))
+      if (!is.null(tab)) {
+        keep <- intersect(c(names(tab)[1], "n_contrasts", "n_contrasts_pos",
+                             "n_contrasts_neg", "contrasts"), names(tab))
+        show_dt(tab[, ..keep], vid, search = TRUE)
+      } else {
+        cat("_(no membership table for this view)_\n\n")
+      }
+    }
+  }
+}
 ```
 
 ```{r dt-deps, echo=FALSE}
@@ -310,7 +342,7 @@ cat("\n# Composition\n\n")
 if (!dir.exists(bio_dir)) {
   cat("_(biotype module not run)_\n\n")
 } else {
-  cat("Composition of each sample (and group mean) by RNA class from the biotype module, shown as percent or read counts in stacked bars. Percent views scale one of three read sets to 100 %: `endogenous` (reads except those matching a declared construct; equals `all` when no construct is set), `all` (every read) and `annotated` (reads on a known RNA class). Count views are the same classes as read counts. `construct` appears only in `all`; `mapped_unannotated`, `multimap_gt_max` and `unmapped` appear in `endogenous` and `all`.\n\n")
+  cat("Composition of each sample (and group mean) by RNA class from the biotype module, shown as percent or read counts in stacked bars. Percent views scale one of three read sets to 100 %: `endogenous` (reads except those matching a declared construct; equals `all` when no construct is set), `all` (every read) and `annotated` (reads on a known RNA class). Count views are the same classes as read counts. `construct` appears only in `all`; `mapped_unannotated`, `multimap_gt_max` and `unmapped` appear in `endogenous` and `all`. The per-contrast delta and the proportion test are also recomputed for the three denominators; `annotated` is the default there, because `unmapped`, `mapped_unannotated` and `multimap_gt_max` are technical categories, not RNA classes, and a change in them is a change in what the library contains, not in the RNA mix.\n\n")
 
   cat("**How reads are classified.** The unit is the unique QC-passed sequence (collapsed reads, weighted by abundance). Sequences matching a declared construct (the shRNA probes) are reported as `construct` and kept out of the steps below; the rest go through them in order.\n\n")
 
@@ -336,6 +368,8 @@ if (!dir.exists(bio_dir)) {
   if (!is.null(c3)) show_dt(c3[, .(sample_id, view, category, pct)], "Composition per sample (percent: endogenous / all / annotated)", pct = "pct")
   cd3 <- read_tsv(file.path(bio_dir, "composition_delta_3views.tsv"))
   if (!is.null(cd3)) show_dt(cd3, "Per-contrast composition delta (percentage points: three denominators)", pct = "delta_pp|mean_")
+  exg <- read_tsv(file.path(bio_dir, "composition_excluded_share_by_group.tsv"))
+  if (!is.null(exg)) show_dt(exg, "Library share left out of the annotated view (group mean, percent of all reads)", pct = "pct")
   close_details()
 
   cat("\n## Stacked composition {.tabset .tabset-pills}\n\n")
@@ -351,15 +385,18 @@ if (!dir.exists(bio_dir)) {
     }
   }
 
-  cat("\n## Composition delta\n\n")
-  cat("Change in composition. Difference in the mean proportion of each RNA class between the comparison group and the reference group (comparison vs reference, in percentage points), using the endogenous view. A positive bar means the class makes up a larger share of the comparison group. Because mean proportions sum to 100 %, the bars add up to zero: a gain in one class is balanced by losses in others. Differences for the other two denominators are in the Composition tables.\n\n")
-  img(file.path(bio_dir, "composition_delta_waterfall.png"))
+  cat("\n## Composition delta {.tabset .tabset-pills}\n\n")
+  cat("Change in composition: difference in the mean proportion of each RNA class between the comparison group and the reference group (comparison vs reference, in percentage points). A positive bar means the class makes up a larger share of the comparison group. Each tab is a different denominator, recomputed on its own read set (not a hiding of bars): `annotated` (reads on a known RNA class; the default, for biology), `endogenous` (every read except the construct) and `all` (every read, construct included). Because the mean proportions sum to 100 %, the bars in a tab add up to zero. How much of the library each denominator leaves out, per group, is in *Composition tables*.\n\n")
+  for (v in c("annotated", "endogenous", "all")) {
+    cat(sprintf("\n### %s\n\n", v))
+    img(file.path(bio_dir, sprintf("composition_delta_waterfall_%s.png", v)))
+  }
 
   pt <- read_tsv(file.path(bio_dir, "composition_proportion_test.tsv"))
   if (!is.null(pt) && nrow(pt) > 0) {
     cat("\n## Composition proportion test\n\n")
-    cat("**Exploratory.** Per class and contrast, whether the share of the class in the endogenous composition differs between conditions. The fraction is tested on the logit scale (class vs the rest of the pool): `logit ~ batch + condition` when the contrast carries a block, otherwise a Welch t-test (`test` column records which was used). `p_adj` is BH-adjusted across classes within a contrast. `mean_reads_*` and `mean_total_*` are the absolute class reads and the endogenous total, so a delta can be read against depth. In the cell-line groups (6 samples: three experiments plus condition) the model has only **2 residual degrees of freedom**, so the p-values are at best orienting and a non-significant result does not show absence of effect — check whether the sign repeats across the three experiments. The composition is relative and the replicate number is small, so read this as indicative and together with the delta table above.\n\n")
-    show_dt(pt, "Composition proportion test (endogenous view)", search = TRUE)
+    cat("**Exploratory.** Per class, contrast and denominator (`view`), whether the share of the class differs between conditions. `annotated` is the primary view; `endogenous` and `all` are sensitivity — do not pick the view by its p-value. The fraction is tested on the logit scale (class vs the rest of that view's pool): `logit ~ batch + condition` when the contrast carries a block, otherwise a Welch t-test (`test` column records which was used). `p_adj` is BH-adjusted across classes within a contrast and view. `mean_reads_*` and `mean_total_*` are the absolute class reads and that view's total, so a delta can be read against depth. In the cell-line groups (6 samples: three experiments plus condition) the model has only **2 residual degrees of freedom**, so the p-values are at best orienting and a non-significant result does not show absence of effect — check whether the sign repeats across the three experiments. The composition is relative and the replicate number is small, so read this as indicative and together with the delta figure above.\n\n")
+    show_dt(pt, "Composition proportion test (three denominators; annotated is the default view)", search = TRUE)
   }
 
   cat("\n## Top unassigned sequences\n\n")
@@ -471,28 +508,43 @@ if (dir.exists(bio_de_dir)) {
 ```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
 cat("\n# Contrast Comparison\n\n")
 cc <- ddir("de", "contrast_comparison")
-if (!dir.exists(cc)) {
-  cat("_(contrast_comparison not available)_\n\n")
+cc_tables <- file.path(cc, "tables")
+cc_ok <- dir.exists(cc) && dir.exists(cc_tables) &&
+  length(list.files(cc_tables, pattern = "^contrast_count_.*\\.tsv$")) > 0
+if (!cc_ok) {
+  cat("_(contrast comparison not available: at least 2 contrasts with DE tables are needed)_\n\n")
 } else {
   venn_max <- suppressWarnings(as.numeric(thr_val("venn_max", "0")))
   venn_ok  <- !is.na(venn_max) && n_contrasts <= venn_max
-  cat(sprintf("Membership of DE miRNAs across contrasts. `combined` is direction-agnostic (padj < alpha); `up`/`down` use padj < alpha and |log2FC_shrunk| > lfc_flag. The table summarises each miRNA by the number of contrasts it is significant in (`n_contrasts`, split by sign) and which ones (`contrasts`); per-contrast direction, log2FC and padj are in the published TSV. The Venn needs at most %s contrasts; with %d it is omitted and the UpSet is the view.\n\n",
+  cat(sprintf("Membership of DE miRNAs across contrasts. The two thresholds are `padj < alpha` (significant, any effect size) and `padj < alpha` with `|log2FC_shrunk| >= lfc_flag` (significant and effect-size filter); the three directions are `combined` (either sign), `up` and `down`. Each cell of the nested tabs shows the UpSet, the Venn when it fits and the membership table. The table summarises each miRNA by the number of contrasts it is significant in (`n_contrasts`, split by sign) and which ones (`contrasts`); per-contrast direction, log2FC and padj are in the published TSV. The Venn needs at most %s contrasts; with %d it is omitted and the UpSet is the view.\n\n",
               thr_val("venn_max"), n_contrasts))
-  cc_views <- list(
-    combined = sprintf("combined - padj &lt; %s", thr_val("alpha")),
-    up       = sprintf("up - padj &lt; %s &amp; log2FC &gt; %s", thr_val("alpha"), thr_val("lfc_flag")),
-    down     = sprintf("down - padj &lt; %s &amp; log2FC &lt; -%s", thr_val("alpha"), thr_val("lfc_flag"))
-  )
   cat("\n## Contrast Comparison {.tabset .tabset-pills}\n\n")
-  for (vname in names(cc_views)) {
-    cat(sprintf("\n### %s {.tabset .tabset-pills}\n\n", cc_views[[vname]]))
-    cat("\n#### UpSet\n\n"); img(file.path(cc, "plots", "upset", paste0(vname, ".png")))
-    if (venn_ok) { cat("\n#### Venn\n\n"); img(file.path(cc, "plots", "venn", paste0(vname, ".png"))) }
-    cat("\n#### Table\n\n")
-    cc_tab <- read_tsv(file.path(cc, "tables", paste0("contrast_count_", vname, ".tsv")))
-    if (!is.null(cc_tab)) {
-      keep <- intersect(c("mirna", "n_contrasts", "n_contrasts_pos", "n_contrasts_neg", "contrasts"), names(cc_tab))
-      show_dt(cc_tab[, ..keep], vname, search = TRUE)
+  render_cc_levels(cc, level = 3, venn_ok = venn_ok,
+                   alpha = thr_val("alpha"), lfc_flag = thr_val("lfc_flag"))
+}
+```
+
+```{r, eval = identical(scope, "run"), echo=FALSE, results='asis'}
+cat("\n# Contrast Comparison per class\n\n")
+cc_cls <- ddir("biotype", "contrast_comparison")
+if (!dir.exists(cc_cls)) {
+  cat("_(per-class contrast comparison not available: biotype DE not run)_\n\n")
+} else {
+  cls <- sort(basename(list.dirs(cc_cls, recursive = FALSE)))
+  cls <- cls[vapply(file.path(cc_cls, cls, "tables"), function(d) {
+    dir.exists(d) && length(list.files(d, pattern = "^contrast_count_.*\\.tsv$")) > 0
+  }, logical(1))]
+  if (length(cls) == 0) {
+    cat("_(no per-class contrast comparison: at least 2 contrasts per class are needed)_\n\n")
+  } else {
+    venn_max <- suppressWarnings(as.numeric(thr_val("venn_max", "0")))
+    venn_ok  <- !is.na(venn_max) && n_contrasts <= venn_max
+    cat(sprintf("**Exploratory.** Same nested 2 x 3 set comparison per RNA class with feature-level DE (%s). Membership is keyed by `feature` after collapsing duplicated multicopy loci (one DE result per RNAcentral id). tRNA/rRNA differences track sample composition, not necessarily biology; read together with the per-class DE table and the composition proportion test.\n\n",
+                paste(cls, collapse = ", ")))
+    for (cl in cls) {
+      cat(sprintf("\n## %s {.tabset .tabset-pills}\n\n", cl))
+      render_cc_levels(file.path(cc_cls, cl), level = 3, venn_ok = venn_ok,
+                       alpha = thr_val("alpha"), lfc_flag = thr_val("lfc_flag"))
     }
   }
 }
@@ -540,7 +592,7 @@ if (dir.exists(iso)) {
 cat("\n# Functional enrichment\n\n")
 fun <- ddir("functional")
 if (dir.exists(fun)) {
-  cat(sprintf("**Exploratory.** Targets use miRTarBase evidence '%s'. Validated targets concentrate on a few well-studied miRNAs (e.g. miR-21 has hundreds, most miRNAs none), so the enrichment reflects those few miRNAs. `n_go_terms_sig` counts terms with p.adjust < %s; a direction is omitted when it has too few validated targets. `miRNA_direction` is the direction of the **miRNA**, not of the target genes: terms under `up` are the validated targets of the miRNAs that go up, which suggests repression of those genes. `unmatched_mirnas.tsv` separates a name absent from miRTarBase (possible miRBase-version mismatch) from a name present but with no target at this evidence level.\n\n",
+  cat(sprintf("**Exploratory.** Targets use miRTarBase evidence '%s'. Validated targets concentrate on a few well-studied miRNAs (e.g. miR-21 has hundreds, most miRNAs none), so the enrichment reflects those few miRNAs. `n_go_terms_sig` counts terms with p.adjust < %s; a direction is omitted when it has too few validated targets. `miRNA_direction` is the direction of the **miRNA**, not of the target genes: terms under `up` are the validated targets of the miRNAs that go up, which suggests repression of those genes. `targets.tsv` is the per-contrast export table (one row per contrast, miRNA, miRNA direction, target gene symbol and Entrez id; the per-contrast copies are `functional/<contrast_id>/targets.tsv`) and is the input for cross-checking target genes in bulkAnnex; `targets_per_mirna.tsv` collapses the gene list per contrast and miRNA. `unmatched_mirnas.tsv` separates a name absent from miRTarBase (possible miRBase-version mismatch) from a name present but with no target at this evidence level.\n\n",
               par_val("mirtarbase_evidence"), thr_val("alpha")))
   f <- list.files(fun, pattern = "^ora_top_terms_.*\\.png$", full.names = TRUE)
   if (length(f) == 0) {
@@ -553,9 +605,50 @@ if (dir.exists(fun)) {
       img(p)
     }
   }
+  # Bulk RNA-seq cross-check (target_concordance.R). Present only when the
+  # module ran; a contrast whose smRNA and bulk sample sets differ is starred.
+  bt <- file.path(fun, "bulk_target_summary.tsv")
+  if (file.exists(bt)) {
+    bs <- read_tsv(bt)
+    ov <- read_tsv(file.path(fun, "bulk_sample_overlap.tsv"))
+    a_num <- suppressWarnings(as.numeric(thr_val("alpha", "0.05")))
+    has_txt <- function(x) !is.na(x) & nzchar(x)
+    star <- function(c) {
+      if (is.null(ov) || !c %in% ov$contrast_id) return("")
+      r <- ov[contrast_id == c]
+      if (nrow(r) == 0 || (!has_txt(r$only_smrna[1]) && !has_txt(r$only_bulk[1]))) "" else "*"
+    }
+    foot <- ""
+    if (!is.null(ov) && any(has_txt(ov$only_smrna) | has_txt(ov$only_bulk))) {
+      foot <- paste0("_*Sample sets differ between smRNA-seq and total RNA-seq: ",
+                     paste(sprintf("%s (not in smRNA: %s; not in bulk: %s)",
+                                   ov$contrast_id,
+                                   ifelse(has_txt(ov$only_smrna), ov$only_smrna, "none"),
+                                   ifelse(has_txt(ov$only_bulk), ov$only_bulk, "none")),
+                           collapse = "; "), "._\n\n")
+    }
+    cat(sprintf("**Exploratory.** The validated targets of the DE miRNAs are cross-checked against the bulk RNA-seq DE of the same contrast (miRTarBase evidence '%s'; DE miRNA set: %s). The bulk background is genes with baseMean >= %s; the test is a two-sided Wilcoxon of the bulk log2FC between the target set and the background, BH over the testable cells (%s tests). miRNA up is expected to shift its targets down and vice versa, so a shift is **consistent with** miRNA regulation, not proof of it. A gene targeted by both an up and a down miRNA is dropped as ambiguous. A cell is *not testable by power* when it has fewer than %s DE miRNAs with a target in bulk or fewer than %s such target genes (counted after mapping to Entrez and filtering by baseMean). The negative control uses the targets of expressed but non-DE miRNAs.\n\n",
+                par_val("mirtarbase_evidence"), thr_val("mirna_target_threshold"), thr_val("bulk_min_basemean"),
+                if (!is.null(bs) && nrow(bs) > 0) bs$n_tests_bh[1] else 0, thr_val("min_mirnas"), thr_val("min_targets")))
+    cat("\n## miRNA targets vs bulk RNA-seq {.tabset .tabset-pills}\n\n")
+    for (c in sort(unique(bs$contrast_id))) {
+      cat(sprintf("\n### %s%s\n\n", c, star(c)))
+      img(file.path(fun, paste0("bulk_target_ecdf_", c, ".png")))
+      img(file.path(fun, paste0("bulk_target_volcano_", c, ".png")))
+    }
+    if (file.exists(file.path(fun, "bulk_target_shift_summary.png"))) {
+      cat("\n## Shift per contrast\n\n")
+      img(file.path(fun, "bulk_target_shift_summary.png"))
+    }
+    if (nzchar(foot)) cat(foot)
+  }
+
   cat("\n## Summary tables\n\n")
   open_details("Per-contrast enrichment summary")
   show_dt(read_tsv(file.path(fun, "functional_summary.tsv")), expand_cols = "top_mirnas")
+  close_details()
+  open_details("Targets per contrast (miRNA-target pairs, export for bulkAnnex)")
+  show_dt(read_tsv(file.path(fun, "targets.tsv")), search = TRUE, col_filter = TRUE)
   close_details()
   open_details("Targets per contributing miRNA")
   show_dt(read_tsv(file.path(fun, "targets_per_mirna.tsv")), expand_cols = "targets")
@@ -563,6 +656,29 @@ if (dir.exists(fun)) {
   open_details("Significant miRNAs without a target (by reason)")
   show_dt(read_tsv(file.path(fun, "unmatched_mirnas.tsv")))
   close_details()
+  if (file.exists(file.path(fun, "bulk_target_summary.tsv"))) {
+    a_num <- suppressWarnings(as.numeric(thr_val("alpha", "0.05")))
+    open_details("miRNA targets vs bulk: test per contrast and direction")
+    show_dt(read_tsv(file.path(fun, "bulk_target_summary.tsv")), search = TRUE, col_filter = TRUE)
+    close_details()
+    open_details("miRNA targets vs bulk: negative control")
+    show_dt(read_tsv(file.path(fun, "bulk_target_control.tsv")))
+    close_details()
+    open_details("miRNA targets vs bulk: per miRNA")
+    show_dt(read_tsv(file.path(fun, "bulk_target_mirna.tsv")), search = TRUE, col_filter = TRUE)
+    close_details()
+    open_details("miRNA targets vs bulk: pairs (target genes significant in bulk)")
+    bp <- read_tsv(file.path(fun, "bulk_target_pairs.tsv"))
+    if (!is.null(bp)) {
+      sigp <- bp[!is.na(bulk_padj) & bulk_padj < a_num]
+      show_dt(sigp, search = TRUE, col_filter = TRUE)
+      cat(sprintf("_The full pair table (%d rows, every DE miRNA and its expressed targets) is in `deliverables/functional/bulk_target_pairs.tsv`._\n\n", nrow(bp)))
+    }
+    close_details()
+    open_details("Sample overlap with bulk (smRNA vs total RNA)")
+    show_dt(read_tsv(file.path(fun, "bulk_sample_overlap.tsv")))
+    close_details()
+  }
 } else {
   cat("_(functional module not run)_\n\n")
 }
@@ -604,6 +720,11 @@ if (dir.exists(ddir("functional"))) {
               par_val("mirtarbase_evidence"), thr_val("min_sig_mirnas"), thr_val("min_target_genes")))
 }
 
+if (file.exists(ddir("functional", "bulk_target_summary.tsv"))) {
+  cat(sprintf("**miRNA targets vs bulk RNA-seq.** The validated targets of the DE miRNAs are cross-checked against the bulk RNA-seq DE of the same contrast. The DE miRNA set uses `%s`; the bulk background is genes with baseMean >= %s, and the unshrunken bulk log2FC is tested (two-sided Wilcoxon) against it, BH over the testable cells. The negative control uses the targets of expressed but non-DE miRNAs. Ensembl gene ids are mapped to Entrez with the species OrgDb; unmapped genes are dropped. The effect is the median log2FC shift (targets minus background). A shift is **consistent with** miRNA regulation, not causal.\n\n",
+              thr_val("mirna_target_threshold"), thr_val("bulk_min_basemean")))
+}
+
 if (dir.exists(ddir("isomir"))) {
   cat("**isomiRs.** Profiles come from the mirtop `iso_*` tags; the 3' end is sensitive to adapter trimming, so 3' shifts and tails are exploratory.\n\n")
 }
@@ -631,12 +752,13 @@ if (!is.null(qc_table) && "construct_frac" %in% names(qc_table) && any(qc_table$
 cat("- Reads are fragments of the parent RNA (tRNA/rRNA/snoRNA/snRNA), not the whole molecule; relative abundance is not comparable between classes.\n")
 cat("- Conventional small-RNA libraries detect modified RNAs poorly, notably tRNA-derived fragments (a modification-driven mismatch/loss can drop the read).\n")
 cat("- DE by class, isomiRs and functional enrichment are exploratory; identifiers and terms are not curated for a wet-lab decision.\n")
+cat("- The bulk RNA-seq cross-check is exploratory: the bulk log2FC is unshrunken, the target sets overlap between miRNAs (so the p-values are optimistic) and validated targets are biased to a few well-studied miRNAs; read the effect size over the p-value. A shift is consistent with miRNA regulation, not proof of it (a miRNA can repress translation without lowering the mRNA, and a change can be indirect or track the host gene). When a contrast is starred, the smRNA-seq and bulk sample sets differ, so the two DE are not on exactly the same samples.\n")
 cat("- `putative_miRNA` is a catch-all of loci that RNAcentral labels miRNA without miRBase support; read it as \"unconfirmed\", not as miRNA.\n")
 con_probe_note <- ""
 if (has_probes) {
   cp_ok <- as.data.table(copy(cprobe))[!is.na(probe_id) & probe_id != "ambiguous" & !is.na(n_reads) & n_reads > 0]
   if (nrow(cp_ok) > 0) {
-    per_samp <- cp_ok[, .(n_reads = sum(n_reads)), by = .(sample_id, probe_id)]
+    per_samp <- cp_ok[, .(n_reads = as.numeric(sum(n_reads))), by = .(sample_id, probe_id)]
     low <- per_samp[, .(median_reads = stats::median(n_reads)), by = probe_id][which.min(median_reads)]
     con_probe_note <- sprintf(" The least abundant declared probe carries a median of about %s reads per sample, so it changes the composition denominators little.",
                               format(round(low$median_reads, -3), big.mark = ",", scientific = FALSE, trim = TRUE))
@@ -644,6 +766,7 @@ if (has_probes) {
 }
 cat(sprintf("- A construct (shRNA) probe whose sequence is not yet confirmed by the wet lab is provisional.%s\n", con_probe_note))
 cat("- Composition is relative: a gain in one class shows as a loss in the others, so a class percentage can fall without the molecules falling; for miRNA, use the DE.\n")
+cat("- Composition is shown for three denominators (`annotated` default, `endogenous`, `all`), each a recomputation on its own read set, so a delta in the annotated view is a share of the annotated pool, not of the library. Read it with the excluded-share table: a group that leaves more reads out (construct, unmapped, multimapped) can move the annotated classes without a change in the RNA mix.\n")
 cat("- The per-class proportion test in the cell-line groups has only 2 residual degrees of freedom (6 samples, three experiments + condition); its p-values are at best orienting. Check whether the sign repeats across the three experiments rather than the p-value alone.\n")
 close_details()
 

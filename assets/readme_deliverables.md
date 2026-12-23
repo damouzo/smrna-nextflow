@@ -35,9 +35,10 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
   and `sample_distance_heatmap.{pdf,png}`.
 - `de/<contrast_id>/` — `de_master.tsv` (every tested miRNA),
   `de_significant.tsv` (`padj < alpha`), `de_significant_lfc1.tsv`
-  (`padj < alpha` and `|log2FC_shrunk| > lfc_flag`), `norm_counts_top.tsv`
+  (`padj < alpha` and `|log2FC_shrunk| >= lfc_flag`), `norm_counts_top.tsv`
   (per-sample normalised counts of the top DE miRNAs) and
-  `plots/{pca,volcano,norm_counts_top}.{pdf,png}`.
+  `plots/{pca,volcano,norm_counts_top}.{pdf,png}`. `volcano` uses red for up,
+  blue for down and grey for ns.
 - `de/de_summary.tsv` and `de/concordance.tsv` — `de_summary.tsv` counts the
   significant set per contrast and run (main + sensitivities). In
   `concordance.tsv`, `spearman_log2fc` is a rank correlation and is blind to a
@@ -46,27 +47,39 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
   show how the significant set moves. A `|median_delta_log2fc|` above
   `concordance_delta_warn` is flagged in the report.
 - `de/contrast_comparison/` — cross-contrast Venn/UpSet (`plots/`) and
-  membership tables (`tables/contrast_count_<combined|up|down>.tsv`).
+  membership tables (`tables/contrast_count_<padj|padj_lfc1>_<combined|up|down>.tsv`)
+  for the 2 x 3 matrix of threshold (`padj < alpha` vs
+  `padj < alpha & |log2FC_shrunk| >= lfc_flag`) and direction
+  (`combined`, `up`, `down`).
 - `reports/` — `global_smrna_report.html` (run). Self-contained.
 - `biotype/` — optional (`run_biotype`): `biotype_composition_endogenous.tsv`
   (per-sample percent per RNA class in the endogenous view, including
   `mapped_unannotated`, `multimap_gt_max` and `unmapped`; the complete class set,
   including `construct`, is in `composition_by_sample_3views.tsv`),
   `composition_delta.tsv` (per-contrast percentage-point change),
-  `composition_proportion_test.tsv` (exploratory: per class and contrast, whether
-  the class share of the endogenous composition changes; logit, batch-blocked
+  `composition_proportion_test.tsv` (exploratory: per class, contrast and
+  denominator (`view`), whether the class share changes; logit, batch-blocked
   `lm(logit ~ batch + condition)` when the contrast carries a block, otherwise a
-  Welch t-test; `p_adj` BH-adjusted across classes, with the absolute class reads
-  and the endogenous total alongside),
+  Welch t-test; `p_adj` BH-adjusted across classes within a contrast and view,
+  with the absolute class reads and the view total alongside; `annotated` is the
+  primary view, the other two are sensitivity),
+  `composition_excluded_share.tsv` / `composition_excluded_share_by_group.tsv`
+  (per sample / group mean: share of the library each class left out of the
+  annotated view takes, so the annotated-view delta can be read against what is
+  dropped),
   `biotype_comparison.tsv` (biotype vs mirtop/mirTrace estimates: miRNA vs mirtop, tRNA/rRNA
   vs mirTrace), `biotype_mirna_counts.tsv` / `biotype_putative_mirna_counts.tsv` (counts per
   RNAcentral miRNA locus from the genome pass, no DE; the name follows the class) and the
   matching `*_multimap.tsv` (that class split into single- vs multi-alignment reads),
   `biotype_counts.tsv` (class x sample read counts),
   `top_unknown_annotated.tsv` (the top `unknown` sequences labelled with
-  their biotype class), `composition_stacked_bar_by_{sample,group}_{pct,counts}_{endogenous,all,annotated}.{pdf,png}` and, when
+  their biotype class), `composition_stacked_bar_by_{sample,group}_{pct,counts}_{endogenous,all,annotated}.{pdf,png}`,
+  `composition_delta_waterfall_{annotated,endogenous,all}.{pdf,png}` and, when
   `biotype_run_de` is on, `de/<class>/<contrast_id>/{de_master,de_significant}.tsv`
-  (feature-level DE, with merged-locus `chr/start/end/strand` columns). With
+  (feature-level DE, with merged-locus `chr/start/end/strand` columns) and
+  `contrast_comparison/<class>/` (same 2 x 3 Venn/UpSet and membership tables as
+  the miRNA comparison, restricted to `de_classes`, keyed by `feature` after
+  collapsing duplicated multicopy loci). With
   `mirna_prepass`, the `miRNA` class is the mirtop read universe (coherent with
   the DE) and the RNAcentral miRNA loci mirtop does not claim appear as
   `putative_miRNA`.
@@ -79,13 +92,21 @@ nf-core/smrnaseq 2.4.x run; see `../run_info/` for provenance.
   (Welch t on the 5'-shift logit), `de_isomir/<contrast_id>/` and
   `isomir_fraction_stacked_bar.{pdf,png}`.
 - `functional/` — optional (`run_functional`): `targets.tsv` (validated
-  miRTarBase targets of the significant miRNAs, per contrast and miRNA direction),
-  `targets_per_mirna.tsv` (targets contributed by each significant miRNA),
-  `functional_summary.tsv`, `unmatched_mirnas.tsv` (significant miRNAs with no
-  target, split into `not_in_mirtarbase` vs `no_target_at_evidence`),
+  miRTarBase targets of the significant miRNAs, one row per contrast, miRNA,
+  miRNA direction, target gene symbol and Entrez id; per-contrast copy under
+  `<contrast_id>/targets.tsv`; export table for cross-checking target genes in
+  bulkAnnex), `targets_per_mirna.tsv` (targets contributed by each significant
+  miRNA, collapsed as a comma-separated list), `functional_summary.tsv`,
+  `unmatched_mirnas.tsv` (significant miRNAs with no target, split into
+  `not_in_mirtarbase` vs `no_target_at_evidence`),
   `ora_top_terms_<contrast_id>.{pdf,png}` and
   `<contrast_id>/{targets.tsv, ora_up.tsv, ora_down.tsv}` (GO BP
-  over-representation, clusterProfiler).
+  over-representation, clusterProfiler). With `bulk_dge` set, also the
+  bulk RNA-seq cross-check: `mirtarbase_targets.tsv` (validated map for every
+  tested miRNA), `bulk_target_summary.tsv`, `bulk_target_mirna.tsv`,
+  `bulk_target_pairs.tsv`, `bulk_target_control.tsv`, `bulk_sample_overlap.tsv`,
+  `bulk_target_ecdf_<contrast_id>.{pdf,png}`, `bulk_target_volcano_<contrast_id>.{pdf,png}`
+  and `bulk_target_shift_summary.{pdf,png}`.
 
 ## Column dictionary — `de_*.tsv`
 
@@ -117,17 +138,23 @@ in the comparison level (the `treatment` column of `contrasts.csv`).
 
 ## Column dictionary — `contrast_count_*.tsv`
 
-One row per miRNA, one column per contrast. A cell is `+` (up in that
+One row per feature, one column per contrast. First column is `mirna` (miRNA
+comparison) or `feature` (per-class comparison). A cell is `+` (up in that
 contrast), `-` (down), empty (tested but not significant there) or `NA` (not
 tested in that contrast: absent from its `de_master`). Plus:
 
 | column | meaning |
 | --- | --- |
-| `n_contrasts` | number of contrasts where the miRNA is significant |
+| `n_contrasts` | number of contrasts where the feature is significant |
 | `n_contrasts_pos`, `n_contrasts_neg` | significant and up / down |
 | `contrasts` | comma-separated list of those contrasts |
 
-`combined` uses `de_significant`; `up` and `down` use `de_significant_lfc1`.
+File names are `contrast_count_<threshold>_<direction>.tsv`: threshold `padj`
+(`padj < alpha`) or `padj_lfc1` (`padj < alpha` and
+`|log2FC_shrunk| >= lfc_flag`); direction `combined` (either sign), `up` or
+`down`. Per-contrast `<contrast_id>_log2FC` and `<contrast_id>_padj` columns
+are included. Tables under `biotype/contrast_comparison/<class>/tables/` use
+the same columns with `feature` as key.
 
 ## Column dictionary — `qc/read_funnel.tsv`
 
@@ -186,14 +213,25 @@ repeats the same columns for the endogenous, all and annotated views.
 category, n_reference, n_comparison, mean_reference, mean_comparison, delta_pp,
 mean_reads_reference, mean_reads_comparison, mean_total_reference,
 mean_total_comparison, logit_reference, logit_comparison, test, t_stat, p_value,
-p_adj` — per class and contrast, whether the class share of the endogenous
-composition differs between conditions. The share is tested on the logit scale
-(class vs the rest of the pool): `test = lm_batch` when the contrast carries a
-usable batch (`lm(logit ~ batch + condition)`, condition coefficient) and
-`test = welch` otherwise; `p_adj` is Benjamini-Hochberg across classes within a
-contrast. `mean_reads_*`/`mean_total_*` are the absolute class reads and the
-endogenous total. The composition is relative and the replicate number is small,
-so read it as indicative and together with `composition_delta.tsv`.
+p_adj` — per class, contrast and denominator (`view`), whether the class share
+differs between conditions. The share is tested on the logit scale (class vs the
+rest of that view's pool): `test = lm_batch` when the contrast carries a usable
+batch (`lm(logit ~ batch + condition)`, condition coefficient) and `test = welch`
+otherwise; `p_adj` is Benjamini-Hochberg across classes within a contrast and
+view. `mean_reads_*`/`mean_total_*` are the absolute class reads and that view's
+total. The three views are alternative descriptions of the same reads, not
+independent tests: `annotated` is the pre-specified primary view, `endogenous`
+and `all` are sensitivity — do not pick the view by its p-value. The composition
+is relative and the replicate number is small, so read it as indicative and
+together with the delta figures.
+
+`biotype/composition_excluded_share.tsv` (and `..._by_group.tsv`): per sample (and
+group mean), the share of all reads taken by each class that the annotated view
+leaves out (`construct`, `unmapped`, `mapped_unannotated`, `multimap_gt_max`),
+plus `pct_excluded_from_annotated` and `pct_annotated`. Read it next to the
+annotated-view delta: if the excluded share differs between groups, part of the
+delta in the annotated classes is a change in what is left out, not in the RNA
+mix.
 
 `biotype/biotype_mirna_counts.tsv` (or `biotype_putative_mirna_counts.tsv` with
 `mirna_prepass`): counts per RNAcentral miRNA locus from the genome pass (`feature`
@@ -231,6 +269,39 @@ and only the target table is written. Targets use miRTarBase evidence
 `mirtarbase_evidence` (`strong` drops `Functional MTI (Weak)`).
 `functional/<contrast_id>/ora_up.tsv` and `ora_down.tsv` are the clusterProfiler
 `enrichGO` (BP) tables for the up and down significant miRNAs.
+
+`functional/targets.tsv`: `contrast_id, mirna, miRNA_direction, target_gene,
+entrez_id` — one row per contrast, significant miRNA (at the `sig_lfc1`
+threshold) and validated target. `functional/<contrast_id>/targets.tsv` is the
+same table for one contrast. This is the export table to check how the target
+genes appear in other data (e.g. bulkAnnex). `functional/targets_per_mirna.tsv`:
+`contrast_id, miRNA_direction, mirna, n_targets, targets` — one row per contrast
+and miRNA with the target list collapsed comma-separated (`target_gene`, falling
+back to `entrez_id`).
+
+`functional/mirtarbase_targets.tsv`: `mirna, target_gene, entrez_id` — the
+validated miRNA-target map for every tested miRNA (miRTarBase evidence
+`mirtarbase_evidence`). Single source of truth reused by the bulk cross-check.
+
+`functional/bulk_target_summary.tsv`: `contrast_id, miRNA_direction,
+n_de_mirnas_total, n_de_mirnas_targeted, n_target_genes_bulk, n_background,
+n_bulk_tested, median_shift_log2FC, ci_lo, ci_hi, p_wilcoxon, status, padj_bh,
+n_tests_bh` — one row per contrast and miRNA direction. The bulk log2FC of the
+targets of the DE miRNAs is tested against the expressed-gene background
+(two-sided Wilcoxon; `median_shift_log2FC` is the primary effect). `padj_bh` is
+BH over the testable cells only; `status` marks a cell *not testable by power*
+(fewer than `min_mirnas` DE miRNAs with a target in bulk or fewer than
+`min_targets` such genes). miRNA up is expected to shift its targets down.
+
+`functional/bulk_target_mirna.tsv`: per DE miRNA with a target in bulk —
+`mirna_log2FC`, `mirna_padj`, `n_targets`, `n_targets_sig_up`,
+`n_targets_sig_down`, `n_targets_concordant` and `median_target_log2FC`.
+`functional/bulk_target_pairs.tsv`: per miRNA-target pair — both statistics and
+`concordant` (miRNA up with the gene down, or the reverse).
+`functional/bulk_target_control.tsv`: the negative control (targets of expressed
+but non-DE miRNAs). `functional/bulk_sample_overlap.tsv`: `contrast_id,
+n_smrna, n_bulk, n_shared, only_smrna, only_bulk` — a contrast with a non-empty
+`only_smrna`/`only_bulk` is starred in the report.
 
 `isomir/isomir_summary.tsv`: `contrast_id, n_tested, n_up, n_down, n_sig_lfc1` —
 isomiR-level DE per contrast.

@@ -202,3 +202,44 @@ process CONTRAST_COMPARISON {
         --lfc_flag ${lfc_flag}
     """
 }
+
+/*
+ * Cross-contrast comparison per biotype class (contrast_comparison.R).
+ * Reads the published feature-level DE tables under deliverables/biotype/de
+ * and writes Venn/UpSet plots and membership tables per class under
+ * deliverables/biotype/contrast_comparison/<class>/.
+ */
+
+process CONTRAST_COMPARISON_CLASS {
+
+    tag "contrast comparison per class"
+    label 'process_medium'
+
+    publishDir "${params.outdir}", mode: 'copy', pattern: 'deliverables/biotype/contrast_comparison/**'
+
+    when:
+    params.run_biotype && params.biotype_run_de
+
+    input:
+    path cc_script
+    val done
+    val outdir
+    val venn_max
+    val alpha
+    val lfc_flag
+    val de_classes
+
+    output:
+    path 'deliverables/biotype/contrast_comparison/**', emit: comparison, arity: '0..*'
+
+    script:
+    """
+    Rscript ${cc_script} \\
+        --mode class \\
+        --outdir ${outdir} \\
+        --classes "${de_classes}" \\
+        --venn_max ${venn_max} \\
+        --alpha ${alpha} \\
+        --lfc_flag ${lfc_flag}
+    """
+}

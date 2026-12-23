@@ -36,6 +36,18 @@ run_functional: false   # miRNA target enrichment (needs mirtarbase_file)
 # when run_functional is true; download it once and set the path.
 mirtarbase_file: null
 
+# Bulk RNA-seq DE cross-check (target_concordance.R). Optional; requires
+# run_functional. Map each smRNA contrast_id to a bulkAnnex DESeq2 results CSV
+# (default columns gene_id, gene_name, baseMean, log2FoldChange, lfcSE, pvalue,
+# padj; override with bulk_col_* if they differ). bulk_samplesheet is the bulk
+# samplesheet, used for the per-contrast sample-overlap check. Leave bulk_dge
+# null to skip the module.
+# bulk_dge:
+#   NB4_DDX41_sh1_vs_Scramble: /path/to/bulkAnnex/results/dge/NB4_DDX41_sh1_vs_Scramble/NB4_DDX41_sh1_vs_Scramble_DESeq2_results.csv
+#   NB4_DDX41_sh2_vs_Scramble: /path/to/bulkAnnex/results/dge/NB4_DDX41_sh2_vs_Scramble/NB4_DDX41_sh2_vs_Scramble_DESeq2_results.csv
+# bulk_samplesheet: /path/to/bulkAnnex/samplesheet.csv
+bulk_dge: null
+
 # Biotype references (run_biotype). genome_fasta/gtf/ncrna_bed are required;
 # bowtie_index is reused as-is when it exists (e.g. the index published by the
 # nf-core run), otherwise built once from genome_fasta. trim3p is the number of

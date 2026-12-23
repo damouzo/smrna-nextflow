@@ -225,6 +225,14 @@ for (cid in cids) {
 # ------------------------------------------------------------------------
 dir.create("deliverables/functional", recursive = TRUE, showWarnings = FALSE)
 
+# Global validated map (miRNA -> target gene) for every tested miRNA. Single
+# source of truth for the evidence filter, so a downstream module can cross the
+# targets with another analysis (e.g. bulk RNA-seq DE) without re-reading
+# miRTarBase. One row per miRNA/target pair.
+mirna_map <- unique(mti[mirna %in% tested, .(mirna, target_gene = gene, entrez_id = entrez)])
+setorder(mirna_map, mirna, entrez_id)
+fwrite(mirna_map, "deliverables/functional/mirtarbase_targets.tsv", sep = "\t", quote = FALSE, na = "")
+
 targets <- if (length(targets_all) > 0) rbindlist(targets_all) else
   data.table(contrast_id = character(), mirna = character(), miRNA_direction = character(),
              target_gene = character(), entrez_id = character())
@@ -273,5 +281,5 @@ if (length(fig_rows) > 0) {
   }
 }
 
-message(sprintf("functional ok: evidence '%s', %d contrasts, %d target rows, %d unmatched, %d summary rows.",
-                evidence, length(cids), nrow(targets), nrow(unmatched), nrow(functional_summary)))
+message(sprintf("functional ok: evidence '%s', %d contrasts, %d target rows, %d map rows, %d unmatched, %d summary rows.",
+                evidence, length(cids), nrow(targets), nrow(mirna_map), nrow(unmatched), nrow(functional_summary)))

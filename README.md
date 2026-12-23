@@ -52,7 +52,7 @@ treated_vs_control,condition,control,treated,groupA
 | `qc_max_dominant_frac` | 0.10 | `DOMINANT_SEQ` annotation flag: top `unknown` sequence fraction of passed reads |
 | `run_biotype`, `run_isomir`, `run_functional` | false | enable optional modules |
 | `biotype_run_de` | true | per-class DE in the biotype module; false = composition only |
-| `biotype_proportion_test` | true | biotype module: per-class proportion test (logit; batch-blocked `lm` when available, else Welch t; BH), exploratory |
+| `biotype_proportion_test` | true | biotype module: per-class proportion test over the three composition views (`annotated` primary, `endogenous`/`all` sensitivity; logit; batch-blocked `lm` when available, else Welch t; BH within contrast and view), exploratory |
 | `trna_fasta`, `trna_trim3p`, `trna_add_cca` | null, 0, true | biotype module: mature/spliced tRNA reference for the tRNA pre-pass; `trna_add_cca` appends the 3' `CCA` to each reference sequence, `trna_trim3p` stays at 0 so the `CCA` end is not trimmed |
 | `mirna_prepass` | false | biotype module: reads mirtop calls miRNA become class `miRNA` (the same universe as the DE) and leave the genome pass; the RNAcentral miRNA loci become `putative_miRNA` (runs before the tRNA pre-pass; needs the mirtop table under `nfcore_dir`) |
 | `isomir_min_reads` | 500 | isomiR module: min weighted reads per miRNA/sample to profile it |
@@ -128,13 +128,15 @@ results/
 │   │                  composition (+ plots/), per-group PCA
 │   ├── de/            DESeq2 per contrast: de_master.tsv, de_significant.tsv,
 │   │                  de_significant_lfc1.tsv (+ plots/), and
-│   │                  contrast_comparison/ (Venn/UpSet + membership tables)
+│   │                  contrast_comparison/ (2 x 3 Venn/UpSet + membership tables)
 │   ├── probes/        optional (read probes): probe_summary.tsv, probe_hits.tsv, top_unknown_by_sample.tsv
 │   ├── biotype/       optional (run_biotype): biotype_*.tsv, composition_*,
-│   │                  composition_proportion_test.tsv, de/<class>/<contrast>/
+│   │                  composition_proportion_test.tsv, de/<class>/<contrast>/,
+│   │                  contrast_comparison/<class>/ (same 2 x 3 comparison per class)
 │   ├── isomir/        optional (run_isomir): isomir_profile_by_sample.tsv, isomir_counts.tsv,
 │   │                  isomir_summary.tsv, de_isomir/<contrast>/, delta_5p_shift_*.tsv, figures
-│   ├── functional/    optional (run_functional): targets.tsv, functional_summary.tsv,
+│   ├── functional/    optional (run_functional): targets.tsv (per-contrast export table),
+│   │                  targets_per_mirna.tsv, functional_summary.tsv,
 │   │                  unmatched_mirnas.tsv, <contrast>/{targets,ora_up,ora_down}.tsv, ora_top_terms_<contrast>.*
 │   └── reports/       global_smrna_report.html
 ├── raw/               native dumps for internal audit
@@ -147,7 +149,7 @@ results/
     └── pipeline_info/ params.json, execution_report.html, execution_trace.txt
 ```
 
-Each contrast ships `de_master.tsv` (everything tested), `de_significant.tsv` (`padj < alpha`) and `de_significant_lfc1.tsv` (`padj < alpha` and `|log2FC_shrunk| > lfc_flag`). Sensitivity runs (`sens_condition`, `sens_mature`, `sens_no_qc_flagged`, `sens_total_norm`) and intermediate objects stay in `raw/`.
+Each contrast ships `de_master.tsv` (everything tested), `de_significant.tsv` (`padj < alpha`) and `de_significant_lfc1.tsv` (`padj < alpha` and `|log2FC_shrunk| >= lfc_flag`). Sensitivity runs (`sens_condition`, `sens_mature`, `sens_no_qc_flagged`, `sens_total_norm`) and intermediate objects stay in `raw/`.
 
 ## Reusing the output directory
 
